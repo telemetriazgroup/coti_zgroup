@@ -183,7 +183,7 @@ router.get('/shareable', requireRole('ADMIN', 'SEMIADMIN', 'SUPERUSER'), async (
              TRIM(CONCAT(e.nombres, ' ', e.apellidos)) AS nombre
       FROM users u
       LEFT JOIN employees e ON e.user_id = u.id
-      WHERE u.active = true AND u.role = ANY($2::text[]) AND u.id != $1`;
+      WHERE u.active = true AND u.role::text = ANY($2::text[]) AND u.id != $1`;
     const params = [req.user.id, SHARE_TARGET_ROLES];
     if (q) {
       params.push(`%${q}%`);

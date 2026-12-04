@@ -269,7 +269,7 @@ router.put(
 
       if (userIds.length) {
         const { rows: valid } = await pool.query(
-          `SELECT id FROM users WHERE id = ANY($1::uuid[]) AND active = true AND role = ANY($2::text[])`,
+          `SELECT id FROM users WHERE id = ANY($1::uuid[]) AND active = true AND role::text = ANY($2::text[])`,
           [userIds, SHARE_TARGET_ROLES]
         );
         if (valid.length !== userIds.length) {
