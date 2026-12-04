@@ -33,6 +33,10 @@ function commercialFinanceFromBody(body) {
   };
 }
 
+function semiadminFinanceFromBody(body) {
+  return body.canSeeFinanceSummary === true;
+}
+
 async function assignCommercialToManager(db, adminId, commercialId, assignedBy) {
   await db.query(
     `INSERT INTO admin_commercial_assignments (admin_id, commercial_id, assigned_by)
@@ -507,6 +511,14 @@ router.post('/', requireRole('ADMIN', 'SEMIADMIN', 'COMERCIAL', 'SUPERUSER'), cr
               canSeeFinanceLp,
               canSeeFinanceEst,
             })
+          : role === 'SEMIADMIN' && isElevated
+            ? {
+                m1: false,
+                cp: false,
+                lp: false,
+                est: false,
+                summary: semiadminFinanceFromBody({ canSeeFinanceSummary }),
+              }
           : { m1: false, cp: false, lp: false, est: false, summary: false };
 
       const { rows: userRows } = await client.query(
@@ -738,6 +750,18 @@ router.put('/:id', async (req, res) => {
           params.push(access.lp);
           updates.push(`can_see_finance_est = $${idx++}`);
           params.push(access.est);
+        } else if (nextRole === 'SEMIADMIN') {
+          const enabled = semiadminFinanceFromBody({ canSeeFinanceSummary });
+          updates.push(`can_see_finance_summary = $${idx++}`);
+          params.push(enabled);
+          updates.push(`can_see_finance_m1 = $${idx++}`);
+          params.push(false);
+          updates.push(`can_see_finance_cp = $${idx++}`);
+          params.push(false);
+          updates.push(`can_see_finance_lp = $${idx++}`);
+          params.push(false);
+          updates.push(`can_see_finance_est = $${idx++}`);
+          params.push(false);
         } else if (currentRole === nextRole) {
           return res.status(400).json({
             success: false,

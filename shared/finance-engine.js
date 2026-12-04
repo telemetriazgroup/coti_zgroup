@@ -14,6 +14,7 @@ export const DEFAULT_FINANCE_PARAMS = {
   cpVida: 60,
   cpOp: 5,
   cpRoa: 35,
+  cpPeMaxPct: 50,
   cpMerma: 2,
   lpN: 24,
   lpNContrato: 36,
@@ -182,8 +183,13 @@ export function computeFinance(input) {
   const cpPlazo = Math.max(1, p.cpPlazo || 6);
   const cpVida = Math.max(1, p.cpVida || 60);
   const cpOp = p.cpOp || 5;
-  const cpRoa = p.cpRoa || 35;
+  const cpRoaBase = p.cpRoa || 35;
+  const cpPeMaxPct = Math.max(0, Number.isFinite(Number(p.cpPeMaxPct)) ? Number(p.cpPeMaxPct) : 50);
   const cpMerma = p.cpMerma || 2;
+  const cpPaybackTargetMonths = Math.max(cpPlazo, Math.ceil(cpPlazo * (1 + cpPeMaxPct / 100)));
+  const cpRoaNeeded =
+    ventaTotal > 0 && cpPaybackTargetMonths > 0 ? 1200 / cpPaybackTargetMonths : cpRoaBase;
+  const cpRoa = Math.max(cpRoaBase, cpRoaNeeded);
 
   const cpDep = ventaActivos > 0 ? ventaActivos / cpVida : 0;
   const cpMermaVal = ventaActivos > 0 ? (ventaActivos * (cpMerma / 100)) / cpPlazo : 0;
@@ -204,6 +210,10 @@ export function computeFinance(input) {
     cpVida,
     cpOp,
     cpRoa,
+    cpRoaBase,
+    cpPeMaxPct,
+    cpPaybackTargetMonths,
+    cpRoaAutoRaised: cpRoa > cpRoaBase + 1e-9,
     cpMerma,
     ventaActivos,
     ventaConsumibles,

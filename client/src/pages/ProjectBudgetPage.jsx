@@ -61,6 +61,7 @@ export function ProjectBudgetPage() {
   } = useAuth();
   const canChangeMarket = canChangeQuotationMarket();
   const viewerMode = user?.role === 'VIEWER';
+  const semiadminFinanceEnabled = user?.role !== 'SEMIADMIN' || user?.canSeeFinanceSummary === true;
   const canWrite = hasRole('ADMIN', 'SEMIADMIN', 'COMERCIAL', 'SUPERUSER');
   const isAdmin = canManageCatalog();
   const isCommercial = user?.role === 'COMERCIAL';
@@ -154,7 +155,7 @@ export function ProjectBudgetPage() {
     isCommercial && hasExplicitFinanceModuleFlags(user) && commercialAllowed?.m1 === true;
   const hasAnyCommercialFinance =
     commercialAllowed && Object.values(commercialAllowed).some(Boolean);
-  const showFinancePanel = !viewerMode && (!isCommercial || hasAnyCommercialFinance);
+  const showFinancePanel = !viewerMode && semiadminFinanceEnabled && (!isCommercial || hasAnyCommercialFinance);
   const commercialVentaTotal = useMemo(() => {
     if (!isCommercial || !commercialModules?.m1) return null;
     const out = computeFinance({

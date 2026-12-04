@@ -107,6 +107,9 @@ export function UsersPage() {
     if (canAssignMarket && createForm.role !== 'VIEWER') {
       body.pricingMarket = createForm.pricingMarket || 'NACIONAL';
     }
+    if (canAssignRoles && createForm.role === 'SEMIADMIN') {
+      body.canSeeFinanceSummary = !!createForm.canSeeFinanceSummary;
+    }
     if (canAssignRoles && createForm.role === 'COMERCIAL') {
       body.canSeeFinanceM1 = !!createForm.canSeeFinanceM1;
       body.canSeeFinanceCp = !!createForm.canSeeFinanceCp;
@@ -174,6 +177,9 @@ export function UsersPage() {
       }
       if (canAssignMarket && editForm.role !== 'VIEWER' && editForm.pricingMarket) {
         body.pricingMarket = editForm.pricingMarket;
+      }
+      if (canAssignRoles && editForm.role === 'SEMIADMIN') {
+        body.canSeeFinanceSummary = !!editForm.canSeeFinanceSummary;
       }
       if (canAssignRoles && editForm.role === 'COMERCIAL') {
         body.canSeeFinanceM1 = !!editForm.canSeeFinanceM1;
@@ -484,7 +490,7 @@ export function UsersPage() {
           }
         >
           <p className="muted mono" style={{ fontSize: 12, marginBottom: 10 }}>
-            Filas: {importPreview.total}. Email y contraseña (mín. {MIN_PASSWORD_LENGTH}) obligatorios; rol ADMIN/COMERCIAL requiere nombres y
+            {`Filas: ${importPreview.total}. Email y contraseña (mín. ${MIN_PASSWORD_LENGTH} caracteres) obligatorios; rol ADMIN/COMERCIAL requiere nombres y`}
             apellidos. La confirmación vuelve a enviar el mismo archivo (las contraseñas no viajan por JSON).{' '}
             {importPreview.canApply ? (
               <span style={{ color: 'var(--green)' }}>Listo para importar.</span>
@@ -561,7 +567,7 @@ export function UsersPage() {
               />
             </label>
             <label>
-              <span className="fg-lbl">Contraseña * (mín. {MIN_PASSWORD_LENGTH})</span>
+              <span className="fg-lbl">{`Contraseña * (mín. ${MIN_PASSWORD_LENGTH})`}</span>
               <input
                 className="form-input mono"
                 type="password"
@@ -678,6 +684,21 @@ export function UsersPage() {
                 ))}
               </fieldset>
             )}
+            {canAssignRoles && createForm.role === 'SEMIADMIN' && (
+              <fieldset className="stack-form" style={{ gap: 8, border: '1px solid var(--border-dim)', padding: 12, borderRadius: 8 }}>
+                <legend className="fg-lbl" style={{ padding: '0 6px' }}>
+                  Módulo financiero para semiadmin
+                </legend>
+                <label className="chk-row">
+                  <input
+                    type="checkbox"
+                    checked={!!createForm.canSeeFinanceSummary}
+                    onChange={(e) => setCreateForm((f) => ({ ...f, canSeeFinanceSummary: e.target.checked }))}
+                  />
+                  <span>Habilitar visualización del módulo financiero</span>
+                </label>
+              </fieldset>
+            )}
           </form>
         </Modal>
       )}
@@ -725,7 +746,7 @@ export function UsersPage() {
               </p>
             )}
             <label>
-              <span className="fg-lbl">Nueva contraseña (opcional, mín. {MIN_PASSWORD_LENGTH})</span>
+              <span className="fg-lbl">{`Nueva contraseña (opcional, mín. ${MIN_PASSWORD_LENGTH})`}</span>
               <input
                 className="form-input mono"
                 type="password"
@@ -791,6 +812,21 @@ export function UsersPage() {
                     <span>{label}</span>
                   </label>
                 ))}
+              </fieldset>
+            )}
+            {canAssignRoles && editForm.role === 'SEMIADMIN' && (
+              <fieldset className="stack-form" style={{ gap: 8, border: '1px solid var(--border-dim)', padding: 12, borderRadius: 8 }}>
+                <legend className="fg-lbl" style={{ padding: '0 6px' }}>
+                  Módulo financiero para semiadmin
+                </legend>
+                <label className="chk-row">
+                  <input
+                    type="checkbox"
+                    checked={!!editForm.canSeeFinanceSummary}
+                    onChange={(e) => setEditForm((f) => ({ ...f, canSeeFinanceSummary: e.target.checked }))}
+                  />
+                  <span>Habilitar visualización del módulo financiero</span>
+                </label>
               </fieldset>
             )}
             {canAssignMarket && editForm.role !== 'VIEWER' && (

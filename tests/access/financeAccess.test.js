@@ -13,23 +13,22 @@ describe('permisos financieros por rol', () => {
     assert.strictEqual(financeEditableKeys({ role: 'ADMIN' }), null);
   });
 
-  it('semiadmin solo persiste M1 y plazos CP/LP', () => {
+  it('semiadmin solo persiste plazos CP/LP y moneda de vista', () => {
     const patch = pickSemiAdminFinancePatch({
       adjPct: 8,
       adjType: 'discount',
       cpPlazo: 9,
       lpN: 36,
       lpNContrato: 48,
+      displayCurrency: 'PEN',
       lpMargen: 99,
       estOp: 12,
       cmpPeriod: 60,
       commercialShowCp: true,
     });
     assert.deepStrictEqual(patch, {
-      adjPct: 8,
-      adjType: 'discount',
-      commercialShowCp: true,
       cpPlazo: 9,
+      displayCurrency: 'PEN',
       lpN: 36,
       lpNContrato: 48,
     });

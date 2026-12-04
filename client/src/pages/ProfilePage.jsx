@@ -182,7 +182,7 @@ export function ProfilePage() {
             Cambiar contraseña
           </h2>
           <p className="muted mono" style={{ fontSize: 12, marginBottom: 12, lineHeight: 1.45 }}>
-            Debe ingresar su contraseña actual. Mínimo {MIN_PASSWORD_LENGTH} caracteres en la nueva.
+            {`Debe ingresar su contraseña actual. Mínimo ${MIN_PASSWORD_LENGTH} caracteres en la nueva.`}
           </p>
           <form className="stack-form" onSubmit={savePassword}>
             <label>

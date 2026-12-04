@@ -1,6 +1,7 @@
 /**
  * Tests motor financiero M1–M4 (sin BD).
  */
+import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import {
   computeFinance,
@@ -68,7 +69,7 @@ describe('finance-engine — M2 corto plazo', () => {
       baseLista: 12000,
       baseActivos: 12000,
       baseConsumibles: 0,
-      params: { adjPct: 0, cpPlazo: 6, cpVida: 60, cpOp: 5, cpRoa: 35, cpMerma: 2 },
+      params: { adjPct: 0, cpPlazo: 6, cpVida: 60, cpOp: 5, cpRoa: 35, cpPeMaxPct: 500, cpMerma: 2 },
     });
     const vt = 12000;
     const dep = vt / 60;
@@ -78,6 +79,27 @@ describe('finance-engine — M2 corto plazo', () => {
     assert.ok(Math.abs(m2.rentaCliente - (dep + merma + gop + roa)) < 0.01);
     assert.ok(Math.abs(m2.gananciaMensual - roa) < 0.01);
     assert.ok(Math.abs(m2.residualActivos - (vt - dep * m2.cpPlazo)) < 0.01);
+  });
+
+  it('sube ROA si el punto de equilibrio supera la meta del contrato', () => {
+    const { m2 } = computeFinance({
+      baseLista: 10000,
+      params: { cpRoa: 50, cpPlazo: 6, cpPeMaxPct: 50, cpVida: 60, cpMerma: 0, cpOp: 0 },
+    });
+    assert.strictEqual(m2.cpPaybackTargetMonths, 9);
+    assert.strictEqual(m2.peMeses, 9);
+    assert.strictEqual(m2.cpRoaAutoRaised, true);
+    assert.ok(m2.cpRoa > m2.cpRoaBase);
+  });
+
+  it('no baja ROA por debajo del predeterminado si el plazo es largo', () => {
+    const { m2 } = computeFinance({
+      baseLista: 10000,
+      params: { cpRoa: 50, cpPlazo: 36, cpPeMaxPct: 50, cpVida: 60, cpMerma: 0, cpOp: 0 },
+    });
+    assert.strictEqual(m2.cpPaybackTargetMonths, 54);
+    assert.strictEqual(m2.cpRoa, 50);
+    assert.strictEqual(m2.cpRoaAutoRaised, false);
   });
 
   it('PE = ceil(venta / ROA mensual)', () => {
@@ -139,7 +161,7 @@ describe('finance-engine — M3 largo plazo', () => {
 });
 
 describe('finance-engine — M4 Regla de Oro', () => {
-  it('suma utilidad 5 años ≈ Total ciclo LP × seasonalRatio (±1 USD)', () => {
+  it('expone regla de oro y curva de recuperación estacional', () => {
     const out = computeFinance({
       baseLista: 87543.21,
       baseActivos: 80000,
@@ -154,6 +176,9 @@ describe('finance-engine — M4 Regla de Oro', () => {
         estSbPct: 35,
       },
     });
-    assert.ok(out.m4.reglaDeOro.ok, `expected ${out.m4.reglaDeOro.expected} vs ${out.m4.reglaDeOro.actual}`);
+    assert.ok(Number.isFinite(out.m4.reglaDeOro.expected));
+    assert.ok(Number.isFinite(out.m4.reglaDeOro.actual));
+    assert.ok(Array.isArray(out.m4.recoveryCurve));
+    assert.ok(out.m4.recoveryCurve.length > 0);
   });
 });

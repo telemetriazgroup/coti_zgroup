@@ -39,7 +39,18 @@ Había que alinear el producto con esta matriz:
 4. Grupos del superusuario: miembros SEMIADMIN (ADMIN opcional, sin efecto de visibilidad). SQL de pares usa `SEMIADMIN`.
 5. Clientes visibles para cualquier usuario autenticado.
 6. `app_settings.finance_defaults` + pantalla **Finanzas predet.** Los proyectos nuevos copian esos parámetros.
-7. SEMIADMIN persiste solo M1 (`adjType`/`adjPct`), `cpPlazo`, `lpN`, `lpNContrato` y toggles comerciales. El panel muestra el resto bloqueado. Comercial sigue en vista resumida.
+7. SEMIADMIN ve el módulo financiero solo si su usuario tiene el flag activo. Puede cambiar `cpPlazo`, `lpN`, `lpNContrato` y la moneda de vista. M1, ROA, merma, estacionalidad y gerencia quedan en solo lectura.
+
+## Seguimiento — finanzas por mercado y ROA dinámico
+
+**Finanzas predeterminadas** ahora se guardan en dos bloques: `NACIONAL` e `INTERNACIONAL`. Cada proyecto nuevo copia el bloque de su mercado al crearse.
+
+En **corto plazo**, el ROA del proyecto pasa a ser un **mínimo base**. Si con ese ROA el punto de equilibrio supera el tope permitido, el sistema lo eleva automáticamente hasta cumplir la meta:
+
+- meta = `plazo contrato + (plazo contrato × % máximo recuperación)`
+- ejemplo: contrato `6m` y máximo `50%` => meta `9m`
+- si el contrato sube a `8m`, la meta sube a `12m`
+- si el contrato es largo (p. ej. `36m`) y el ROA base ya es suficiente, el sistema **no baja** de ese ROA base
 
 ## Seguimiento — semiadmin: lista vs abrir proyecto
 

@@ -1,10 +1,4 @@
 const SEMIADMIN_FINANCE_KEYS = [
-  'adjType',
-  'adjPct',
-  'commercialShowM1',
-  'commercialShowCp',
-  'commercialShowLp',
-  'commercialShowEst',
   'cpPlazo',
   'lpN',
   'lpNContrato',

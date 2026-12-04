@@ -580,7 +580,7 @@ router.post('/', requireRole('ADMIN', 'SEMIADMIN', 'COMERCIAL', 'SUPERUSER'), cr
 
     const creatorMarket = await getUserPricingMarket(req.user.id);
 
-    const financeDefaults = await getFinanceDefaults();
+    const financeDefaults = await getFinanceDefaults(creatorMarket);
     const { rows } = await pool.query(
       `INSERT INTO projects (nombre, odoo_ref, client_id, status, created_by, quotation_market, finance_params)
        VALUES ($1, $2, $3, COALESCE($4::project_status, 'BORRADOR'::project_status), $5, $6, $7::jsonb)

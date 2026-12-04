@@ -91,17 +91,17 @@ El `VIEWER` recibe las líneas del presupuesto y del catálogo con precio unitar
 
 ## Módulos financieros
 
-`ADMIN` y `SUPERUSER` editan todos los parámetros del proyecto (M1 a M5) y la pantalla **Finanzas predeterminadas**, que fija los valores iniciales de las cotizaciones nuevas.
+`ADMIN` y `SUPERUSER` editan todos los parámetros del proyecto (M1 a M5) y la pantalla **Finanzas predeterminadas**, que fija los valores iniciales de las cotizaciones nuevas. Esos predeterminados se guardan por mercado: un bloque `NACIONAL` y otro `INTERNACIONAL`.
 
-El `SEMIADMIN` solo puede guardar estas claves:
+El `SEMIADMIN` ve el módulo financiero solo si en su ficha tiene habilitado `can_see_finance_summary`. Si lo ve, solo puede guardar estas claves:
 
-- tipo y porcentaje de ajuste (`adjType`, `adjPct`)
-- qué módulos ve el comercial en esa cotización (`commercialShowM1`, `commercialShowCp`, `commercialShowLp`, `commercialShowEst`)
 - plazo de corto plazo (`cpPlazo`)
 - plazos de largo plazo (`lpN`, `lpNContrato`)
 - moneda de visualización (`displayCurrency`)
 
-El resto de tasas, ROA, merma y reglas del motor no se persisten si las envía un semiadmin.
+El resto de tasas, margen M1, ROA, merma, estacionalidad, toggles comerciales y reglas del motor no se persisten si las envía un semiadmin.
+
+En corto plazo, el `ROA` del proyecto se interpreta como **mínimo base**. Además existe el parámetro `cpPeMaxPct`: si el punto de equilibrio supera `cpPlazo + (cpPlazo × cpPeMaxPct)`, el sistema sube automáticamente el ROA hasta cumplir esa meta. Nunca lo baja por debajo del valor base configurado por `ADMIN` o `SUPERUSER`.
 
 El comercial no ve el detalle interno (ROA, spreads, panel gerencial). Lo que sí puede ver se controla con flags en su ficha, puestos por `ADMIN`, `SEMIADMIN` o `SUPERUSER`:
 

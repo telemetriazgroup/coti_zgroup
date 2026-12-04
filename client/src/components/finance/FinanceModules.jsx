@@ -40,7 +40,9 @@ const HINT = {
   cpOp:
     'Gastos operativos anuales expresados como % del valor de venta. Se convierten a costo mensual fijo en el modelo.',
   cpRoa:
-    'Retorno sobre activo esperado (anual). Es la ganancia objetivo mensual que el modelo asigna al arrendador.',
+    'ROA anual base mínimo. Si el punto de equilibrio supera el máximo permitido, el sistema eleva este ROA hasta cumplir el objetivo sin bajar del valor base.',
+  cpPeMaxPct:
+    'Margen máximo sobre el plazo del contrato para recuperar la inversión. Ej.: 50% con contrato 6 meses obliga a recuperar en máximo 9 meses.',
   cpMerma:
     'Pérdida de valor por montaje / desmontaje repartida en el plazo del contrato (sobre el valor de venta).',
   lpVida:
@@ -678,6 +680,17 @@ export function FinanceModules({
                     onChange={(e) => patch({ cpRoa: parseFloat(e.target.value) || 0 })}
                   />
                 </FinParam>
+                <FinParam label="Máx. recuperación %" hint={HINT.cpPeMaxPct}>
+                  <input
+                    type="number"
+                    step="1"
+                    min="0"
+                    className="form-input mono fin-input-lg"
+                    value={p.cpPeMaxPct ?? 50}
+                    disabled={paramLocked('cpPeMaxPct')}
+                    onChange={(e) => patch({ cpPeMaxPct: parseFloat(e.target.value) || 0 })}
+                  />
+                </FinParam>
                 <FinParam label="Merma montaje %" hint={HINT.cpMerma}>
                   <input
                     type="number"
@@ -720,8 +733,16 @@ export function FinanceModules({
                     <span style={{ color: 'var(--green)' }}>{fmt(m2.residualActivos)}</span>
                   </div>
                   <div className="fin-table__row">
-                    <span style={{ color: 'var(--amber)' }}>ROA / mes (ganancia)</span>
+                    <span style={{ color: 'var(--amber)' }}>
+                      ROA / mes (ganancia) {m2.cpRoaAutoRaised ? `(auto ${Number(m2.cpRoa).toFixed(1)}%)` : ''}
+                    </span>
                     <span style={{ color: 'var(--amber)' }}>{fmt(m2.roaMonthly)}</span>
+                  </div>
+                  <div className="fin-table__row">
+                    <span>ROA base / aplicado</span>
+                    <span>
+                      {Number(m2.cpRoaBase).toFixed(1)}% / {Number(m2.cpRoa).toFixed(1)}%
+                    </span>
                   </div>
                   <div className="fin-table__row fin-table__row--hi">
                     <span>Ganancia proyectada contrato ({m2.cpPlazo}m)</span>
@@ -740,7 +761,7 @@ export function FinanceModules({
                   Ganancia / mes {fmt(m2.gananciaMensual)}
                 </span>
                 <span className="fin-kpi-tag fin-kpi-tag--cyan">
-                  Punto equilibrio {m2.peDisplay}
+                  Punto equilibrio {m2.peDisplay} / meta {m2.cpPaybackTargetMonths} m
                 </span>
               </div>
             )}
