@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState, Fragment } from 'react';
+import React, { useEffect, useId, useMemo, useState, Fragment } from 'react';
 import { CatalogDependencyAddModal } from './CatalogDependencyAddModal';
 import { Modal } from './Modal';
 import { SearchableSelect } from './SearchableSelect';
@@ -53,21 +53,27 @@ export function KitInstanceModal({
   const [telemetryOn, setTelemetryOn] = useState(false);
   const [telItemId, setTelItemId] = useState('');
   const [telBusy, setTelBusy] = useState(false);
+  const [nestedPick, setNestedPick] = useState(null); // { parentKey, parentLine, nestedTemplate }
+  const [nestedBusy, setNestedBusy] = useState(false);
+  /** Alta: confirmar si se aceptan opciones predeterminadas de PF anidados o se modifican. */
+  const [nestedDefaultsAsk, setNestedDefaultsAsk] = useState(false);
+  /** Único por instancia: el footer usa form=… y dos modales abiertos no pueden compartir el mismo id. */
+  const formId = useId();
 
   const kitBase = useMemo(() => kitBaseFromTemplate(template), [template]);
+  const isBuilder = String(template?.kitConfigMode || 'LEGACY').toUpperCase() === 'BUILDER';
 
   useEffect(() => {
     if (open && template) {
-      setLines(
-        [...(template.lines || [])]
-          .map((l) => ({ ...l }))
-          .sort((a, b) => {
-            const ga = Number(a.componentGroupSort) || 0;
-            const gb = Number(b.componentGroupSort) || 0;
-            if (ga !== gb) return ga - gb;
-            return String(a.codigo || '').localeCompare(String(b.codigo || ''), 'es', { numeric: true });
-          })
-      );
+      const initLines = [...(template.lines || [])]
+        .map((l) => ({ ...l }))
+        .sort((a, b) => {
+          const ga = Number(a.componentGroupSort) || 0;
+          const gb = Number(b.componentGroupSort) || 0;
+          if (ga !== gb) return ga - gb;
+          return String(a.codigo || '').localeCompare(String(b.codigo || ''), 'es', { numeric: true });
+        });
+      setLines(initLines);
       const initLabel =
         (editMode ? template.instanceLabel : suggestedLabel) || suggestedLabel || 'ZONA 1';
       setInstanceLabel(initLabel);
@@ -78,6 +84,12 @@ export function KitInstanceModal({
       setTelemetryOn(template.telemetryEnabled === true || seeded);
       setTelItemId('');
       setPickErr(null);
+      const hasNestedDefaults =
+        template.nestedDefaultsApplied === true ||
+        initLines.some((l) => l.nestedDefault === true);
+      setNestedDefaultsAsk(!editMode && hasNestedDefaults);
+    } else {
+      setNestedDefaultsAsk(false);
     }
   }, [open, template, suggestedLabel, editMode, kitBase]);
 
@@ -139,8 +151,184 @@ export function KitInstanceModal({
     return `${l.catalogItemId}::${l.componentGroupKey || 'template'}::${l.componentGroupSort ?? 0}::${idx}`;
   }
 
+  function nestedGroupKey(parentId) {
+    return `nested:${parentId}`;
+  }
+
+  function hydrateNestedTemplate(nestedTemplate, selectedLeafIds) {
+    const ids = new Set((selectedLeafIds || []).filter(Boolean));
+    const lines = (nestedTemplate.lines || []).map((l) => {
+      const copy = { ...l };
+      if (ids.size && copy.catalogItemId && ids.has(copy.catalogItemId)) {
+        copy.included = true;
+      }
+      return copy;
+    });
+    // Si hay hojas previas, forzar radios del builder según esas hojas
+    if (ids.size) {
+      const byGroup = new Map();
+      for (const l of lines) {
+        if (l.depRole !== 'OPTION' || !l.optionGroupKey) continue;
+        if (!byGroup.has(l.optionGroupKey)) byGroup.set(l.optionGroupKey, []);
+        byGroup.get(l.optionGroupKey).push(l);
+      }
+      for (const opts of byGroup.values()) {
+        const hit = opts.find((o) => ids.has(o.catalogItemId));
+        for (const o of opts) {
+          o.included = hit ? o.catalogItemId === hit.catalogItemId : o.included;
+        }
+      }
+    }
+    return { ...nestedTemplate, lines, expandNestedDefaults: false };
+  }
+
+  async function openNestedConfig(parentLine, parentKey, { hydrateFromLines = true } = {}) {
+    if (!fetchKitTemplate || !parentLine?.catalogItemId) {
+      setPickErr('No se puede cargar el producto final anidado.');
+      return;
+    }
+    setNestedBusy(true);
+    setPickErr(null);
+    try {
+      const raw = await fetchKitTemplate(parentLine.catalogItemId, Number(parentLine.qty) || 1, {
+        expandNested: false,
+      });
+      if (!raw?.lines?.length) {
+        setPickErr('El producto final anidado no tiene componentes configurables.');
+        return;
+      }
+      let nestedTemplate = raw;
+      if (hydrateFromLines) {
+        const gKey = nestedGroupKey(parentLine.catalogItemId);
+        const leafIds = lines
+          .filter((l) => (l.componentGroupKey || '') === gKey && l.included !== false)
+          .map((l) => l.catalogItemId);
+        nestedTemplate = hydrateNestedTemplate(raw, leafIds);
+      }
+      setNestedPick({ parentKey: parentKey || null, parentLine, nestedTemplate });
+    } catch (e) {
+      setPickErr(e.message || 'No se pudo abrir el producto final anidado.');
+    } finally {
+      setNestedBusy(false);
+    }
+  }
+
+  function openNestedChange(nestedParentId) {
+    const sample = lines.find(
+      (l) => l.nestedParentId === nestedParentId || (l.componentGroupKey || '') === nestedGroupKey(nestedParentId)
+    );
+    const parentLine = {
+      catalogItemId: nestedParentId,
+      codigo: sample?.nestedParentCodigo || sample?.componentGroupLabel?.replace(/^Anidado — /, '') || '',
+      descripcion: sample?.componentGroupLabel || '',
+      qty: 1,
+      depRole: sample?.depRole || 'FIXED',
+      optionGroupKey: sample?.optionGroupKey || null,
+      optionGroupLabel: sample?.optionGroupLabel || null,
+      componentGroupSort: Number(sample?.componentGroupSort) || 0,
+    };
+    openNestedConfig(parentLine, null, { hydrateFromLines: true });
+  }
+
+  function firstNestedParentIdFromDefaults() {
+    for (const l of lines) {
+      if (l.nestedDefault === true && l.nestedParentId) return l.nestedParentId;
+      if (String(l.componentGroupKey || '').startsWith('nested:') && l.nestedDefault === true) {
+        return String(l.componentGroupKey).replace(/^nested:/, '');
+      }
+    }
+    const nestKit = lines.find((l) => l.isNestedKit && l.included !== false);
+    return nestKit?.catalogItemId || null;
+  }
+
+  function acceptNestedDefaults() {
+    setNestedDefaultsAsk(false);
+  }
+
+  function modifyNestedDefaults() {
+    setNestedDefaultsAsk(false);
+    const parentId = firstNestedParentIdFromDefaults();
+    if (parentId) openNestedChange(parentId);
+  }
+
+  function applyNestedSelection(payload) {
+    if (!nestedPick) return;
+    const { parentKey, parentLine } = nestedPick;
+    const nestedLines = (payload.lines || []).filter((l) => l.included !== false);
+    if (!nestedLines.length) {
+      setPickErr('Seleccione al menos un componente del producto final anidado.');
+      return;
+    }
+    const groupKey = nestedGroupKey(parentLine.catalogItemId);
+    const groupLabel = `Anidado — ${parentLine.codigo || parentLine.descripcion || 'PF'}`;
+    const groupSort = Number(parentLine.componentGroupSort) || maxGroupSort(lines) + 1;
+    setLines((prev) => {
+      const withoutParentAndOldNested = prev.filter((l, i) => {
+        if (parentKey != null && lineKey(l, i) === parentKey) return false;
+        if ((l.componentGroupKey || '') === groupKey) return false;
+        if (l.catalogItemId === parentLine.catalogItemId && l.isNestedKit) return false;
+        return true;
+      });
+      const expanded = nestedLines.map((l) => ({
+        catalogItemId: l.catalogItemId,
+        codigo: l.codigo,
+        descripcion: l.descripcion,
+        unidad: l.unidad,
+        tipo: l.tipo,
+        unitPrice: Number(l.unitPrice) || 0,
+        qty: Number(l.qty) || 1,
+        included: true,
+        fromTemplate: true,
+        fromDefault: false,
+        nestedDefault: false,
+        depRole: parentLine.depRole || 'OPTION',
+        optionGroupKey: parentLine.optionGroupKey || null,
+        optionGroupLabel: parentLine.optionGroupLabel || null,
+        isNestedKit: false,
+        nestedConfigured: true,
+        nestedParentId: parentLine.catalogItemId,
+        nestedParentCodigo: parentLine.codigo || null,
+        componentGroupKey: groupKey,
+        componentGroupLabel: groupLabel,
+        componentGroupSort: groupSort,
+      }));
+      return [...withoutParentAndOldNested, ...expanded].sort((a, b) => {
+        const ga = Number(a.componentGroupSort) || 0;
+        const gb = Number(b.componentGroupSort) || 0;
+        if (ga !== gb) return ga - gb;
+        return String(a.codigo || '').localeCompare(String(b.codigo || ''), 'es', { numeric: true });
+      });
+    });
+    setNestedPick(null);
+    setPickErr(null);
+  }
+
   function toggleLine(key) {
     setPickErr(null);
+    const target = lines.find((l, i) => lineKey(l, i) === key);
+    if (target?.depRole === 'FIXED' && isBuilder) return;
+    if (target?.isNestedKit && target.included === false) {
+      // Al incluir un PF anidado, abrir configurador
+      setLines((prev) =>
+        prev.map((l, i) => (lineKey(l, i) === key ? { ...l, included: true } : l))
+      );
+      openNestedConfig(target, key);
+      return;
+    }
+    if (isBuilder && target?.depRole === 'OPTION' && target.optionGroupKey) {
+      setLines((prev) =>
+        prev.map((l, i) => {
+          if (l.optionGroupKey === target.optionGroupKey && l.depRole === 'OPTION') {
+            const on = lineKey(l, i) === key;
+            return { ...l, included: on };
+          }
+          return l;
+        })
+      );
+      const next = { ...target, included: true };
+      if (next.isNestedKit) openNestedConfig(next, key);
+      return;
+    }
     setLines((prev) =>
       prev.map((l, i) => (lineKey(l, i) === key ? { ...l, included: !l.included } : l))
     );
@@ -158,7 +346,13 @@ export function KitInstanceModal({
 
   function setAllIncluded(included) {
     setPickErr(null);
-    setLines((prev) => prev.map((l) => ({ ...l, included })));
+    if (isBuilder) return;
+    setLines((prev) =>
+      prev.map((l) => {
+        if (l.isNestedKit && included) return l; // anidados se configuran aparte
+        return { ...l, included };
+      })
+    );
   }
 
   function maxGroupSort(list) {
@@ -360,7 +554,20 @@ export function KitInstanceModal({
     }
   }
 
+  function isFixedRequiredLine(l) {
+    if (!l) return false;
+    // Hojas de PF anidado: no se quitan a mano (usar Cambiar)
+    if (String(l.componentGroupKey || '').startsWith('nested:')) return true;
+    return l.depRole === 'FIXED' || (isBuilder && l.componentGroupKey === 'fixed');
+  }
+
   function removeLine(key) {
+    const target = lines.find((l, i) => lineKey(l, i) === key);
+    if (isFixedRequiredLine(target)) {
+      setPickErr('No se puede quitar un componente fijo obligatorio del conjunto.');
+      return;
+    }
+    setPickErr(null);
     setLines((prev) => prev.filter((l, i) => lineKey(l, i) !== key));
   }
 
@@ -369,6 +576,10 @@ export function KitInstanceModal({
     const selected = [];
     for (const l of lines) {
       if (l.included === false) continue;
+      if (l.isNestedKit && l.nestedConfigured !== true) {
+        setPickErr(`Configure el producto final anidado ${l.codigo || ''} para fijar su precio.`);
+        return;
+      }
       const q = parseFloat(String(l.qty).replace(',', '.'));
       if (!Number.isFinite(q) || q < 0.001) {
         setPickErr(`Cantidad inválida en ${l.codigo || 'dependencia'}.`);
@@ -380,9 +591,75 @@ export function KitInstanceModal({
         componentGroupKey: l.componentGroupKey || 'template',
         componentGroupLabel: l.componentGroupLabel || null,
         componentGroupSort: Number(l.componentGroupSort) || 0,
+        fromTemplate: l.fromTemplate === true,
+        depRole: l.depRole || null,
+        optionGroupKey: l.optionGroupKey || null,
+        optionGroupLabel: l.optionGroupLabel || null,
+        isNestedKit: false,
+        nestedConfigured: (l.componentGroupKey || '').startsWith('nested:') || l.nestedConfigured === true,
         ...(hidePrices ? {} : { unitPrice: Number(l.unitPrice) }),
         included: true,
       });
+    }
+    if (selected.filter((l) => l.componentGroupKey !== 'telemetry').length < 1) {
+      setPickErr('Seleccione al menos un componente del producto final.');
+      return;
+    }
+    if (isBuilder) {
+      const fixedRequired = (template.lines || []).filter(
+        (l) =>
+          !l.isNestedKit &&
+          !(String(l.componentGroupKey || '').startsWith('nested:')) &&
+          (l.depRole === 'FIXED' || l.componentGroupKey === 'fixed')
+      );
+      for (const f of fixedRequired) {
+        if (!selected.some((s) => s.catalogItemId === f.catalogItemId)) {
+          setPickErr(
+            `El componente fijo ${f.codigo || ''} es obligatorio y no se puede quitar del conjunto.`
+          );
+          return;
+        }
+      }
+      const nestedParentsNeeded = new Set();
+      for (const l of template.lines || []) {
+        if (l.isNestedKit && l.depRole === 'FIXED') nestedParentsNeeded.add(l.catalogItemId);
+        if (l.nestedParentId && (l.nestedDefault || l.depRole === 'FIXED')) {
+          nestedParentsNeeded.add(l.nestedParentId);
+        }
+      }
+      for (const parentId of nestedParentsNeeded) {
+        const covered = selected.some((s) => (s.componentGroupKey || '') === nestedGroupKey(parentId));
+        if (!covered) {
+          setPickErr('Configure el producto final anidado fijo para fijar su precio.');
+          return;
+        }
+      }
+      const groups = new Map();
+      for (const l of lines) {
+        if (l.depRole !== 'OPTION' || !l.optionGroupKey) continue;
+        if (!groups.has(l.optionGroupKey)) groups.set(l.optionGroupKey, []);
+        groups.get(l.optionGroupKey).push(l);
+      }
+      for (const [gKey, opts] of groups) {
+        const sel = opts.filter((l) => {
+          if (l.isNestedKit) {
+            return selected.some((s) => (s.componentGroupKey || '') === `nested:${l.catalogItemId}`);
+          }
+          return l.included !== false;
+        });
+        // también contar hojas nested ya expandidas
+        const nestedSel = opts.filter((o) =>
+          selected.some((s) => (s.componentGroupKey || '') === `nested:${o.catalogItemId}`)
+        );
+        const count = new Set([
+          ...sel.filter((l) => !l.isNestedKit).map((l) => l.catalogItemId),
+          ...nestedSel.map((l) => l.catalogItemId),
+        ]).size;
+        if (count !== 1) {
+          setPickErr(`Seleccione exactamente una opción en «${opts[0]?.optionGroupLabel || gKey}».`);
+          return;
+        }
+      }
     }
     const label = instanceLabel.trim();
     if (!label) {
@@ -425,13 +702,17 @@ export function KitInstanceModal({
     return max + 1;
   }
 
-  const helpText = editMode
-    ? hidePrices
-      ? 'Edite sub-grupos y, si desea, un descuento % al conjunto. Abajo ve la vista consolidada del presupuesto.'
-      : 'Edite cantidades y precios de cada componente. El descuento % aplica al total del conjunto (precio original tachado).'
-    : hidePrices
-      ? 'Marque dependencias opcionales, agregue extras y, si desea, un descuento % al conjunto.'
-      : 'Marque dependencias, edite precios de componentes y, si aplica, un descuento % al conjunto.';
+  const helpText = isBuilder
+    ? editMode
+      ? 'Modo configuración: los fijos van siempre; elija una opción por grupo. Un PF anidado debe configurarse para fijar precio.'
+      : 'Modo configuración: equipos fijos incluidos; seleccione exactamente una opción por grupo. Configure PF anidados para obtener el precio.'
+    : editMode
+      ? hidePrices
+        ? 'Edite sub-grupos y, si desea, un descuento % al conjunto. Abajo ve la vista consolidada del presupuesto.'
+        : 'Edite cantidades y precios de cada componente. El descuento % aplica al total del conjunto (precio original tachado).'
+      : hidePrices
+        ? 'Marque al menos una dependencia, agregue extras y, si desea, un descuento % al conjunto.'
+        : 'Marque al menos una dependencia, edite precios y, si aplica, un descuento % al conjunto.';
 
   return (
     <>
@@ -445,7 +726,7 @@ export function KitInstanceModal({
           <button type="button" className="btn btn-ghost" disabled={busy} onClick={onClose}>
             Cancelar
           </button>
-          <button type="submit" form="kit-instance-form" className="btn btn-primary" disabled={busy}>
+          <button type="submit" form={formId} className="btn btn-primary" disabled={busy}>
             {busy
               ? editMode
                 ? 'Guardando…'
@@ -464,6 +745,43 @@ export function KitInstanceModal({
       <p className="muted mono" style={{ fontSize: 12, marginBottom: 12, lineHeight: 1.45 }}>
         {helpText}
       </p>
+      {nestedDefaultsAsk && (
+        <div
+          className="banner"
+          style={{
+            marginBottom: 12,
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            gap: 10,
+            borderColor: 'rgba(206, 147, 216, 0.45)',
+            background: 'rgba(168, 85, 247, 0.08)',
+          }}
+          role="status"
+        >
+          <p className="mono" style={{ margin: 0, flex: '1 1 220px', fontSize: 12, lineHeight: 1.45 }}>
+            Este conjunto incluye productos finales anidados con su{' '}
+            <strong style={{ color: 'var(--violet)' }}>configuración predeterminada</strong>. ¿La deja así o la
+            modifica ahora? (también puede usar «Cambiar» en cada bloque anidado).
+          </p>
+          <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
+            <button type="button" className="btn btn-ghost mono" style={{ fontSize: 11 }} onClick={acceptNestedDefaults}>
+              Usar predeterminados
+            </button>
+            <button type="button" className="btn btn-primary mono" style={{ fontSize: 11 }} onClick={modifyNestedDefaults}>
+              Modificar…
+            </button>
+          </div>
+        </div>
+      )}
+      {!hidePrices && template.unitPriceMin != null && template.unitPriceMax != null && (
+        <p className="mono" style={{ fontSize: 12, marginBottom: 10, color: 'var(--cyan)' }}>
+          Rango de catálogo:{' '}
+          {Number(template.unitPriceMin) === Number(template.unitPriceMax)
+            ? formatUsd(template.unitPriceMax)
+            : `${formatUsd(template.unitPriceMin)} – ${formatUsd(template.unitPriceMax)}`}
+        </p>
+      )}
       <div className="stack-form" style={{ marginBottom: 14 }}>
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
           <label>
@@ -497,8 +815,8 @@ export function KitInstanceModal({
           {pickErr}
         </div>
       )}
-      <form id="kit-instance-form" onSubmit={submit}>
-        {lines.length > 0 && (
+      <form id={formId} onSubmit={submit}>
+        {lines.length > 0 && !isBuilder && (
           <div className="dep-bulk-actions">
             <button
               type="button"
@@ -572,22 +890,101 @@ export function KitInstanceModal({
                     {showGroupHdr && (
                       <tr className={`kit-modal-group-hdr${subClass}`}>
                         <td colSpan={hidePrices ? 5 : 7}>
-                          {l.componentGroupLabel || `Sub-grupo ${groupSort}`}
+                          <div className="kit-modal-group-hdr__row">
+                            <span>{l.componentGroupLabel || `Sub-grupo ${groupSort}`}</span>
+                            {String(l.componentGroupKey || '').startsWith('nested:') && (
+                              <span className="kit-modal-group-hdr__actions">
+                                {l.nestedDefault === true && (
+                                  <span className="tag" style={{ fontSize: 9 }} title="Configuración predeterminada">
+                                    predeterminado
+                                  </span>
+                                )}
+                                {!hidePrices && (
+                                  <span className="mono" style={{ fontSize: 11, color: 'var(--cyan)' }}>
+                                    {formatUsd(
+                                      lines
+                                        .filter(
+                                          (x) =>
+                                            (x.componentGroupKey || '') === l.componentGroupKey &&
+                                            x.included !== false
+                                        )
+                                        .reduce(
+                                          (s, x) => s + Number(x.qty) * Number(x.unitPrice),
+                                          0
+                                        )
+                                    )}
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost mono"
+                                  style={{ fontSize: 10 }}
+                                  disabled={busy || nestedBusy}
+                                  onClick={() =>
+                                    openNestedChange(
+                                      l.nestedParentId ||
+                                        String(l.componentGroupKey || '').replace(/^nested:/, '')
+                                    )
+                                  }
+                                >
+                                  {nestedBusy ? '…' : 'Cambiar'}
+                                </button>
+                              </span>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     )}
                     <tr className={(l.included === false ? 'kit-line--off' : '') + subClass}>
                       <td>
-                        <input
-                          type="checkbox"
-                          checked={l.included !== false}
-                          disabled={busy}
-                          onChange={() => toggleLine(key)}
-                          title="Incluir dependencia"
-                        />
+                        {isBuilder && l.depRole === 'FIXED' ? (
+                          <input type="checkbox" checked disabled title="Componente fijo" />
+                        ) : isBuilder && l.depRole === 'OPTION' && l.optionGroupKey ? (
+                          <input
+                            type="radio"
+                            name={`kit-opt-${l.optionGroupKey}`}
+                            checked={l.included !== false}
+                            disabled={busy || nestedBusy}
+                            onChange={() => toggleLine(key)}
+                            title="Elegir esta opción"
+                          />
+                        ) : (
+                          <input
+                            type="checkbox"
+                            checked={l.included !== false}
+                            disabled={busy || nestedBusy}
+                            onChange={() => toggleLine(key)}
+                            title="Incluir dependencia"
+                          />
+                        )}
                       </td>
-                      <td className="mono">{l.codigo}</td>
-                      <td>{l.descripcion}</td>
+                      <td className="mono">
+                        {l.codigo}
+                        {l.isNestedKit ? (
+                          <span className="tag" style={{ marginLeft: 6, fontSize: 9, borderColor: 'var(--violet)', color: 'var(--violet)' }}>
+                            PF
+                          </span>
+                        ) : null}
+                        {l.depRole === 'FIXED' ? (
+                          <span className="tag tag--ok" style={{ marginLeft: 6, fontSize: 9 }}>
+                            fijo
+                          </span>
+                        ) : null}
+                      </td>
+                      <td>
+                        {l.descripcion}
+                        {l.isNestedKit && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost mono"
+                            style={{ fontSize: 10, marginLeft: 8 }}
+                            disabled={busy || nestedBusy}
+                            onClick={() => openNestedConfig(l, key)}
+                          >
+                            {nestedBusy ? '…' : 'Configurar'}
+                          </button>
+                        )}
+                      </td>
                       <td className="num">
                         <input
                           type="number"
@@ -619,7 +1016,11 @@ export function KitInstanceModal({
                         <td className="num mono">{l.included !== false ? formatUsd(sub) : '—'}</td>
                       )}
                       <td>
-                        {(editMode || !l.fromTemplate) && (
+                        {isFixedRequiredLine(l) ? (
+                          <span className="muted mono" style={{ fontSize: 10 }} title="Componente fijo obligatorio">
+                            fijo
+                          </span>
+                        ) : (editMode || !l.fromTemplate) ? (
                           <button
                             type="button"
                             className="btn btn-ghost btn-icon"
@@ -629,7 +1030,7 @@ export function KitInstanceModal({
                           >
                             ×
                           </button>
-                        )}
+                        ) : null}
                       </td>
                     </tr>
                   </Fragment>
@@ -767,6 +1168,22 @@ export function KitInstanceModal({
         onClose={() => setPendingExtraDep(null)}
         onConfirm={confirmExtraDepAdd}
       />
+
+      {nestedPick && (
+        <KitInstanceModal
+          open={!!nestedPick}
+          template={nestedPick.nestedTemplate}
+          suggestedLabel={nestedPick.parentLine?.codigo || 'ANIDADO'}
+          editMode={false}
+          catalogItems={catalogItems}
+          busy={false}
+          hidePrices={hidePrices}
+          onClose={() => setNestedPick(null)}
+          onConfirm={applyNestedSelection}
+          fetchDependencyBundle={fetchDependencyBundle}
+          fetchKitTemplate={fetchKitTemplate}
+        />
+      )}
     </>
   );
 }

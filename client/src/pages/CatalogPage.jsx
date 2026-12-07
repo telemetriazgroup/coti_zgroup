@@ -8,9 +8,12 @@ import { Modal } from '../components/Modal';
 import { CatalogRequestsPanel } from '../components/CatalogRequestsPanel';
 import { CatalogHistoryModal } from '../components/CatalogHistoryModal';
 import { CatalogPrefixRegularizePanel } from '../components/CatalogPrefixRegularizePanel';
+import { CatalogIntlPriceAdjustPanel } from '../components/CatalogIntlPriceAdjustPanel';
 import { fetchCategoryNextCodigo, regularizeCategoryCodigos } from '../lib/catalogCodigoApi';
 import { MeasureUnitSelect } from '../components/MeasureUnitSelect';
 import { CatalogItemDependenciesEditor } from '../components/CatalogItemDependenciesEditor';
+import { CatalogKitRegularizeModal } from '../components/CatalogKitRegularizeModal';
+import { computeKitPriceRangeRecursive } from '@shared/kitPriceRange.cjs';
 
 const ISSUE_LABELS = {
   FALTA_CATEGORIA: 'Falta categoría',
@@ -24,6 +27,31 @@ const ISSUE_LABELS = {
   DESC_EN_BD: 'Descripción ya existe en el catálogo',
   CATEGORIA_NO_EXISTE: 'Categoría no encontrada (créela antes o corrija el nombre)',
 };
+
+function mapDepToForm(d) {
+  return {
+    childItemId: d.childItemId,
+    qty: String(d.qty ?? 1),
+    role: d.role === 'FIXED' ? 'FIXED' : 'OPTION',
+    optionGroupKey: d.optionGroupKey || '',
+    optionGroupLabel: d.optionGroupLabel || '',
+    optionGroupSort: String(d.optionGroupSort ?? 0),
+    isDefault: d.isDefault === true,
+  };
+}
+
+function mapDepToPayload(d) {
+  const role = d.role === 'FIXED' ? 'FIXED' : 'OPTION';
+  return {
+    childItemId: d.childItemId,
+    qty: parseFloat(String(d.qty).replace(',', '.')) || 1,
+    role,
+    optionGroupKey: role === 'OPTION' ? d.optionGroupKey || null : null,
+    optionGroupLabel: role === 'OPTION' ? d.optionGroupLabel || null : null,
+    optionGroupSort: role === 'OPTION' ? Number(d.optionGroupSort) || 0 : 0,
+    isDefault: role === 'OPTION' && d.isDefault === true,
+  };
+}
 
 export function CatalogPage() {
   const location = useLocation();
@@ -67,13 +95,18 @@ export function CatalogPage() {
     unitPrice: '',
     unitPriceIntl: '',
     hasDualPrice: false,
+    intlPriceAdjustPct: '',
     sortOrder: '',
     active: true,
     released: true,
+    kitConfigMode: 'LEGACY',
     dependencies: [],
   });
   const [itemCodigoHint, setItemCodigoHint] = useState(null);
   const [regularizeBusy, setRegularizeBusy] = useState(false);
+  /** REGULARIZAR LEGACY→BUILDER: { source: 'list'|'form', itemId?, codigo, descripcion, dependencies } */
+  const [kitReg, setKitReg] = useState(null);
+  const [kitRegBusy, setKitRegBusy] = useState(false);
   const [pwdConfirm, setPwdConfirm] = useState(null);
   const [pwdValue, setPwdValue] = useState('');
   const [pwdBusy, setPwdBusy] = useState(false);
@@ -337,6 +370,114 @@ export function CatalogPage() {
     }
   }
 
+  async function openKitRegularizeFromList(row) {
+    if (!row?.id || !row.isKit || row.kitConfigMode === 'BUILDER') return;
+    setErr(null);
+    try {
+      const data = await api.get(`/api/catalog/items/${row.id}/dependencies`);
+      const deps = (data.dependencies || []).map((d) => ({
+        ...mapDepToForm(d),
+        codigo: d.child?.codigo || d.codigo || '',
+        descripcion: d.child?.descripcion || d.descripcion || '',
+        unitPrice: d.child?.unitPrice != null ? Number(d.child.unitPrice) : d.unitPrice != null ? Number(d.unitPrice) : null,
+      }));
+      if (deps.length < 1) {
+        setErr('Este producto final no tiene componentes para regularizar.');
+        return;
+      }
+      setKitReg({
+        source: 'list',
+        itemId: row.id,
+        codigo: row.codigo,
+        descripcion: row.descripcion,
+        categoryId: row.categoryId,
+        tipo: row.tipo,
+        unidad: row.unidad,
+        dependencies: deps,
+      });
+    } catch (e2) {
+      setErr(e2.message || 'No se pudieron cargar las dependencias');
+    }
+  }
+
+  function openKitRegularizeFromForm() {
+    const deps = (itemForm.dependencies || []).filter((d) => d.childItemId);
+    if (deps.length < 1) {
+      setErr('Agregue al menos un componente antes de regularizar.');
+      return;
+    }
+    setErr(null);
+    setKitReg({
+      source: 'form',
+      itemId: itemForm._id || null,
+      codigo: itemForm.codigo,
+      descripcion: itemForm.descripcion,
+      dependencies: deps.map((d) => {
+        const it = items.find((x) => x.id === d.childItemId);
+        return {
+          ...d,
+          codigo: d.codigo || it?.codigo || '',
+          descripcion: d.descripcion || it?.descripcion || '',
+          unitPrice:
+            d.unitPrice != null
+              ? Number(d.unitPrice)
+              : it?.unitPrice != null
+                ? Number(it.unitPrice)
+                : null,
+        };
+      }),
+    });
+  }
+
+  async function applyKitRegularize(payload) {
+    if (!kitReg) return;
+    const classifiedDeps = payload?.dependencies || payload || [];
+    const excluded = payload?.excluded || [];
+    const formDeps = classifiedDeps.map((d) => ({
+      childItemId: d.childItemId,
+      qty: String(d.qty ?? 1),
+      role: d.role === 'FIXED' ? 'FIXED' : 'OPTION',
+      optionGroupKey: d.role === 'OPTION' ? d.optionGroupKey || '' : '',
+      optionGroupLabel: d.role === 'OPTION' ? d.optionGroupLabel || '' : '',
+      optionGroupSort: d.role === 'OPTION' ? String(d.optionGroupSort ?? 0) : '0',
+      isDefault: d.role === 'OPTION' && d.isDefault === true,
+    }));
+
+    // Sin id persistido (alta nueva): solo actualiza el formulario local.
+    if (!kitReg.itemId) {
+      setItemForm((f) => ({
+        ...f,
+        kitConfigMode: 'BUILDER',
+        dependencies: formDeps,
+      }));
+      setKitReg(null);
+      return;
+    }
+
+    setKitRegBusy(true);
+    setErr(null);
+    try {
+      const depsPayload = formDeps.map(mapDepToPayload);
+      await api.post(`/api/catalog/items/${kitReg.itemId}/regularize`, {
+        dependencies: depsPayload,
+        excluded,
+      });
+      if (kitReg.source === 'form') {
+        setItemForm((f) => ({
+          ...f,
+          kitConfigMode: 'BUILDER',
+          dependencies: formDeps,
+        }));
+      }
+      setKitReg(null);
+      await load({ fresh: true });
+    } catch (e2) {
+      setErr(e2.message || 'No se pudo regularizar');
+    } finally {
+      setKitRegBusy(false);
+    }
+  }
+
   async function onItemCategoryChange(categoryId) {
     const cat = categories.find((c) => c.id === categoryId);
     const backToOriginal = modalItem === 'edit' && categoryId && categoryId === itemForm._origCategoryId;
@@ -443,10 +584,12 @@ export function CatalogPage() {
       unitPrice: '',
       unitPriceIntl: '',
       hasDualPrice: false,
+      intlPriceAdjustPct: '',
       sortOrder: '',
       active: true,
       released: true,
       telemetryEligible: false,
+      kitConfigMode: 'LEGACY',
       dependencies: [],
     });
     setModalItem('new');
@@ -463,10 +606,12 @@ export function CatalogPage() {
       unitPrice: String(row.unitPrice ?? 0),
       unitPriceIntl: row.unitPriceIntl != null ? String(row.unitPriceIntl) : String(row.unitPrice ?? 0),
       hasDualPrice: row.hasDualPrice === true,
+      intlPriceAdjustPct: row.intlPriceAdjustPct != null ? String(row.intlPriceAdjustPct) : '',
       sortOrder: '',
       active: true,
       released: row.released !== false,
       telemetryEligible: row.telemetryEligible === true,
+      kitConfigMode: row.kitConfigMode === 'BUILDER' ? 'BUILDER' : 'LEGACY',
       dependencies: [],
     });
     setModalItem('duplicate');
@@ -475,10 +620,7 @@ export function CatalogPage() {
       const data = await api.get(`/api/catalog/items/${row.id}/dependencies`);
       setItemForm((f) => ({
         ...f,
-        dependencies: (data.dependencies || []).map((d) => ({
-          childItemId: d.childItemId,
-          qty: String(d.qty ?? 1),
-        })),
+        dependencies: (data.dependencies || []).map(mapDepToForm),
       }));
     } catch {
       /* sin deps: se crea el ítem suelto */
@@ -495,10 +637,12 @@ export function CatalogPage() {
       unitPrice: String(row.unitPrice ?? 0),
       unitPriceIntl: row.unitPriceIntl != null ? String(row.unitPriceIntl) : String(row.unitPrice ?? 0),
       hasDualPrice: row.hasDualPrice === true,
+      intlPriceAdjustPct: row.intlPriceAdjustPct != null ? String(row.intlPriceAdjustPct) : '',
       sortOrder: String(row.sortOrder ?? 0),
       active: row.active,
       released: row.released !== false,
       telemetryEligible: row.telemetryEligible === true,
+      kitConfigMode: row.kitConfigMode === 'BUILDER' ? 'BUILDER' : 'LEGACY',
       _id: row.id,
       _origCategoryId: row.categoryId,
       _origCodigo: row.codigo,
@@ -510,10 +654,7 @@ export function CatalogPage() {
       const data = await api.get(`/api/catalog/items/${row.id}/dependencies`);
       setItemForm((f) => ({
         ...f,
-        dependencies: (data.dependencies || []).map((d) => ({
-          childItemId: d.childItemId,
-          qty: String(d.qty ?? 1),
-        })),
+        dependencies: (data.dependencies || []).map(mapDepToForm),
       }));
     } catch {
       /* sin deps */
@@ -525,15 +666,21 @@ export function CatalogPage() {
     setErr(null);
     const cat = categories.find((c) => c.id === itemForm.categoryId);
     const isKit = cat?.isKitCategory === true;
+    const kitConfigMode =
+      isKit && itemForm.kitConfigMode === 'BUILDER' ? 'BUILDER' : 'LEGACY';
     const deps = (itemForm.dependencies || [])
       .filter((d) => d.childItemId)
-      .map((d) => ({
-        childItemId: d.childItemId,
-        qty: parseFloat(String(d.qty).replace(',', '.')) || 1,
-      }));
+      .map(mapDepToPayload);
     if (isKit && deps.length < 1) {
       setErr('Un producto final (KIT) debe tener al menos un componente.');
       return;
+    }
+    if (isKit && kitConfigMode === 'BUILDER') {
+      const opts = deps.filter((d) => d.role === 'OPTION');
+      if (opts.some((d) => !d.optionGroupKey)) {
+        setErr('En modo configuración, cada opción debe pertenecer a un grupo.');
+        return;
+      }
     }
     let unitPrice = 0;
     if (!isKit) {
@@ -561,10 +708,17 @@ export function CatalogPage() {
         !isKit && itemForm.hasDualPrice
           ? parseFloat(String(itemForm.unitPriceIntl).replace(',', '.')) || unitPrice
           : undefined,
+      intlPriceAdjustPct:
+        !isKit && itemForm.hasDualPrice && String(itemForm.intlPriceAdjustPct || '').trim() !== ''
+          ? parseFloat(String(itemForm.intlPriceAdjustPct).replace(',', '.'))
+          : !isKit && itemForm.hasDualPrice
+            ? null
+            : undefined,
       sortOrder: itemForm.sortOrder === '' ? undefined : parseInt(itemForm.sortOrder, 10),
       active: itemForm.active,
       released: itemForm.released !== false,
       telemetryEligible: itemForm.telemetryEligible === true,
+      kitConfigMode: isKit ? kitConfigMode : undefined,
       dependencies: deps,
     };
     try {
@@ -619,9 +773,15 @@ export function CatalogPage() {
     setErr(null);
     setImportApplying(true);
     try {
-      await api.post('/api/catalog/import/apply', { rows: importPreview.rows });
+      const result = await api.post('/api/catalog/import/apply', {
+        rows: importPreview.rows,
+        deps: importPreview.deps || [],
+      });
       setImportModal(false);
       setImportPreview(null);
+      if (result?.depsUpserted || result?.prefixesUpdated) {
+        setErr(null);
+      }
       load();
     } catch (e2) {
       setErr(e2.message);
@@ -653,6 +813,8 @@ export function CatalogPage() {
                 : 'Solicitar altas o cambios de nombre/precio en el catálogo'
               : pageView === 'prefixes'
                 ? 'Análisis y regularización de prefijos por categoría (solo superusuario)'
+                : pageView === 'intlAdjust'
+                  ? 'Descuento o incremento masivo del precio internacional'
                 : isAdmin
                   ? 'Administración de categorías e ítems'
                   : 'Consulta de precios y descripciones'}
@@ -680,6 +842,15 @@ export function CatalogPage() {
                   </span>
                 )}
               </button>
+              {isAdmin && (
+                <button
+                  type="button"
+                  className={`btn btn-ghost${pageView === 'intlAdjust' ? ' active' : ''}`}
+                  onClick={() => setPageView('intlAdjust')}
+                >
+                  Precio intl masivo
+                </button>
+              )}
               {superuser && (
                 <button
                   type="button"
@@ -736,6 +907,14 @@ export function CatalogPage() {
           onAutoOpenHandled={() => setRequestAutoOpen(null)}
           onChanged={() => {
             loadPendingCount();
+            load();
+          }}
+        />
+      ) : pageView === 'intlAdjust' && isAdmin ? (
+        <CatalogIntlPriceAdjustPanel
+          categories={categories}
+          catalogItems={items}
+          onApplied={() => {
             load();
           }}
         />
@@ -933,7 +1112,12 @@ export function CatalogPage() {
                       </td>
                       {!hideCatalogPrices && (
                         <td className="num mono">
-                          {Number(row.unitPrice).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                          {row.isKit && row.priceDisplay === 'RANGE' && row.priceLabel
+                            ? row.priceLabel
+                            : Number(row.unitPrice).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                          {row.isKit && row.kitConfigMode === 'BUILDER' ? (
+                            <div className="muted" style={{ fontSize: 10 }}>Config.</div>
+                          ) : null}
                           {isAdmin && row.released === false ? (
                             <div className="muted" style={{ fontSize: 10 }}>Solo admin</div>
                           ) : null}
@@ -957,6 +1141,17 @@ export function CatalogPage() {
                           <button type="button" className="btn-link mono" onClick={() => openEditItem(row)}>
                             Editar
                           </button>
+                          {row.isKit && row.kitConfigMode !== 'BUILDER' && (row.dependencyCount ?? 0) > 0 && (
+                            <button
+                              type="button"
+                              className="btn-link mono"
+                              style={{ color: 'var(--violet)' }}
+                              title="Clasificar componentes en fijos y grupos (modo configuración)"
+                              onClick={() => openKitRegularizeFromList(row)}
+                            >
+                              Regularizar
+                            </button>
+                          )}
                           <button type="button" className="btn-link mono" onClick={() => openDuplicateItem(row)}>
                             Duplicar
                           </button>
@@ -1149,7 +1344,8 @@ export function CatalogPage() {
           }
         >
           <p className="muted mono" style={{ fontSize: 12, marginBottom: 10 }}>
-            Filas: {importPreview.total}.{' '}
+            Filas: {importPreview.total}
+            {importPreview.depsCount != null ? ` · Dependencias: ${importPreview.depsCount}` : ''}.{' '}
             {importPreview.canApply ? (
               <span style={{ color: 'var(--green)' }}>Listo para importar.</span>
             ) : (
@@ -1204,6 +1400,7 @@ export function CatalogPage() {
           title={modalItem === 'new' ? 'Nuevo ítem' : modalItem === 'duplicate' ? 'Duplicar ítem' : 'Editar ítem'}
           onClose={() => setModalItem(null)}
           lg
+          panelClassName="modal-panel--catalog-item"
           footer={
             <>
               <button type="button" className="btn btn-ghost" onClick={() => setModalItem(null)}>
@@ -1215,191 +1412,353 @@ export function CatalogPage() {
             </>
           }
         >
-          <form id="item-form" className="stack-form" onSubmit={saveItem}>
-            <label>
-              <span className="fg-lbl">Categoría *</span>
-              <select
-                className="form-input"
-                required
-                value={itemForm.categoryId}
-                onChange={(e) => onItemCategoryChange(e.target.value)}
-              >
-                <option value="">—</option>
-                {sortedCats.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.nombre}
-                    {c.isTelemetryCategory ? ' (TEL)' : ''}
-                  </option>
-                ))}
-              </select>
-              {categories.find((c) => c.id === itemForm.categoryId)?.isTelemetryCategory === true &&
-                modalItem === 'edit' &&
-                itemForm.categoryId !== itemForm._origCategoryId && (
-                  <span className="muted mono" style={{ fontSize: 11 }}>
-                    El ítem pasa a Telemetría. El código cambia al siguiente TEL-#### y deja de usar el check «Usable en telemetría».
-                  </span>
-                )}
-            </label>
-            <label>
-              <span className="fg-lbl">Código *</span>
-              <input
-                className="form-input mono"
-                required
-                value={itemForm.codigo}
-                onChange={(e) => setItemForm((f) => ({ ...f, codigo: e.target.value.toUpperCase() }))}
-              />
-              {itemCodigoHint?.prefix && (
-                <span className="muted mono" style={{ fontSize: 11 }}>
-                  Formato obligatorio {itemCodigoHint.prefix}-####.
-                  {itemCodigoHint.minCodigo && (
-                    <>
-                      {' '}
-                      Mínimo: {itemCodigoHint.minCodigo}
-                      {itemCodigoHint.edit ? ' (puede usar uno mayor)' : ''}.
-                    </>
-                  )}
-                </span>
-              )}
-            </label>
-            <label>
-              <span className="fg-lbl">Descripción *</span>
-              <input
-                className="form-input"
-                required
-                value={itemForm.descripcion}
-                onChange={(e) => setItemForm((f) => ({ ...f, descripcion: e.target.value }))}
-              />
-              {modalItem === 'duplicate' && (
-                <span className="muted mono" style={{ fontSize: 11 }}>
-                  Ajuste el nombre (la descripción debe ser única). Se copian los mismos componentes internos; no se
-                  clonan los hijos.
-                </span>
-              )}
-            </label>
-            <label>
-              <span className="fg-lbl">Unidad</span>
-              <MeasureUnitSelect
-                value={itemForm.unidad}
-                onChange={(v) => setItemForm((f) => ({ ...f, unidad: v }))}
-              />
-            </label>
-            <label>
-              <span className="fg-lbl">Tipo *</span>
-              <select
-                className="form-input"
-                value={itemForm.tipo}
-                onChange={(e) => setItemForm((f) => ({ ...f, tipo: e.target.value }))}
-              >
-                <option value="ACTIVO">ACTIVO</option>
-                <option value="CONSUMIBLE">CONSUMIBLE</option>
-              </select>
-            </label>
+          <form id="item-form" className="stack-form catalog-item-form" onSubmit={saveItem}>
             {(() => {
               const itemCat = categories.find((c) => c.id === itemForm.categoryId);
               const isKitItem = itemCat?.isKitCategory === true;
-              const kitPreview = isKitItem
-                ? (itemForm.dependencies || [])
-                    .filter((d) => d.childItemId)
-                    .reduce((s, d) => {
-                      const it = items.find((x) => x.id === d.childItemId);
-                      const q = parseFloat(String(d.qty).replace(',', '.')) || 0;
-                      return s + q * (Number(it?.unitPrice) || 0);
-                    }, 0)
-                : 0;
+              const builderMode = isKitItem && itemForm.kitConfigMode === 'BUILDER';
+              const depAmounts = (itemForm.dependencies || [])
+                .filter((d) => d.childItemId)
+                .map((d) => {
+                  const it = items.find((x) => x.id === d.childItemId);
+                  const q = parseFloat(String(d.qty).replace(',', '.')) || 0;
+                  const isKitChild = it?.isKit === true;
+                  return {
+                    qty: q,
+                    unitPrice: Number(it?.unitPrice) || 0,
+                    unitPriceMin: isKitChild && it?.unitPriceMin != null ? Number(it.unitPriceMin) : null,
+                    unitPriceMax: isKitChild && it?.unitPrice != null ? Number(it.unitPrice) : null,
+                    role: d.role || 'OPTION',
+                    optionGroupKey: d.optionGroupKey || null,
+                    isDefault: d.isDefault === true,
+                    isKit: isKitChild,
+                  };
+                });
+              let kitMin = 0;
+              let kitMax = 0;
+              if (isKitItem && depAmounts.length) {
+                const range = computeKitPriceRangeRecursive(
+                  depAmounts,
+                  builderMode ? 'BUILDER' : 'LEGACY',
+                  { maxDepth: 1 }
+                );
+                kitMin = range.min;
+                kitMax = range.max;
+              }
+              const kitRangeLabel =
+                kitMin === kitMax
+                  ? kitMax.toFixed(2)
+                  : `${kitMin.toFixed(2)} – ${kitMax.toFixed(2)}`;
               return (
                 <>
-            <label>
-              <span className="fg-lbl">Precio unitario nacional (USD) {isKitItem ? '— calculado' : '*'}</span>
-              {isKitItem ? (
-                <div className="form-input mono" style={{ opacity: 0.9 }}>
-                  {Number.isFinite(kitPreview) ? kitPreview.toFixed(2) : '0.00'} (suma componentes)
-                </div>
-              ) : (
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                className="form-input mono"
-                required
-                value={itemForm.unitPrice}
-                onChange={(e) => setItemForm((f) => ({ ...f, unitPrice: e.target.value }))}
-              />
-              )}
-            </label>
-            {!isKitItem && (
-              <>
-                <label className="chk-row">
-                  <input
-                    type="checkbox"
-                    checked={!!itemForm.hasDualPrice}
-                    onChange={(e) => setItemForm((f) => ({ ...f, hasDualPrice: e.target.checked }))}
-                  />
-                  <span>Precio internacional distinto al nacional</span>
-                </label>
-                {itemForm.hasDualPrice && (
+                  <div className="form-grid">
+                    <label>
+                      <span className="fg-lbl">Categoría *</span>
+                      <select
+                        className="form-input"
+                        required
+                        value={itemForm.categoryId}
+                        onChange={(e) => onItemCategoryChange(e.target.value)}
+                      >
+                        <option value="">—</option>
+                        {sortedCats.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.nombre}
+                            {c.isTelemetryCategory ? ' (TEL)' : ''}
+                          </option>
+                        ))}
+                      </select>
+                      {itemCat?.isTelemetryCategory === true &&
+                        modalItem === 'edit' &&
+                        itemForm.categoryId !== itemForm._origCategoryId && (
+                          <span className="muted mono" style={{ fontSize: 11 }}>
+                            El ítem pasa a Telemetría. El código cambia al siguiente TEL-#### y deja de usar el check
+                            «Usable en telemetría».
+                          </span>
+                        )}
+                    </label>
+                    <label>
+                      <span className="fg-lbl">Código *</span>
+                      <input
+                        className="form-input mono"
+                        required
+                        value={itemForm.codigo}
+                        onChange={(e) => setItemForm((f) => ({ ...f, codigo: e.target.value.toUpperCase() }))}
+                      />
+                      {itemCodigoHint?.prefix && (
+                        <span className="muted mono" style={{ fontSize: 11 }}>
+                          Formato obligatorio {itemCodigoHint.prefix}-####.
+                          {itemCodigoHint.minCodigo && (
+                            <>
+                              {' '}
+                              Mínimo: {itemCodigoHint.minCodigo}
+                              {itemCodigoHint.edit ? ' (puede usar uno mayor)' : ''}.
+                            </>
+                          )}
+                        </span>
+                      )}
+                    </label>
+                  </div>
+
                   <label>
-                    <span className="fg-lbl">Precio internacional (USD)</span>
+                    <span className="fg-lbl">Descripción *</span>
                     <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      className="form-input mono"
-                      value={itemForm.unitPriceIntl}
-                      onChange={(e) => setItemForm((f) => ({ ...f, unitPriceIntl: e.target.value }))}
+                      className="form-input"
+                      required
+                      value={itemForm.descripcion}
+                      onChange={(e) => setItemForm((f) => ({ ...f, descripcion: e.target.value }))}
                     />
+                    {modalItem === 'duplicate' && (
+                      <span className="muted mono" style={{ fontSize: 11 }}>
+                        Ajuste el nombre (la descripción debe ser única). Se copian los mismos componentes internos; no
+                        se clonan los hijos.
+                      </span>
+                    )}
                   </label>
-                )}
-              </>
-            )}
+
+                  <div className="form-grid">
+                    <label>
+                      <span className="fg-lbl">Unidad</span>
+                      <MeasureUnitSelect
+                        value={itemForm.unidad}
+                        onChange={(v) => setItemForm((f) => ({ ...f, unidad: v }))}
+                      />
+                    </label>
+                    <label>
+                      <span className="fg-lbl">Tipo *</span>
+                      <select
+                        className="form-input"
+                        value={itemForm.tipo}
+                        onChange={(e) => setItemForm((f) => ({ ...f, tipo: e.target.value }))}
+                      >
+                        <option value="ACTIVO">ACTIVO</option>
+                        <option value="CONSUMIBLE">CONSUMIBLE</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  {isKitItem && (
+                    <div className="stack-form" style={{ gap: 8, marginBottom: 4 }}>
+                      <label className="chk-row">
+                        <input
+                          type="checkbox"
+                          checked={itemForm.kitConfigMode === 'BUILDER'}
+                          onChange={(e) =>
+                            setItemForm((f) => ({
+                              ...f,
+                              kitConfigMode: e.target.checked ? 'BUILDER' : 'LEGACY',
+                              /* Atajo: todo a FIJO. Use REGULARIZAR para mezclar fijos y grupos.
+                                 Al volver a LEGACY: componentes opcionales sin grupos. */
+                              dependencies: (f.dependencies || []).map((d) =>
+                                e.target.checked
+                                  ? {
+                                      ...d,
+                                      role: 'FIXED',
+                                      optionGroupKey: '',
+                                      optionGroupLabel: '',
+                                      optionGroupSort: '0',
+                                      isDefault: false,
+                                    }
+                                  : {
+                                      ...d,
+                                      role: 'OPTION',
+                                      optionGroupKey: '',
+                                      optionGroupLabel: '',
+                                      optionGroupSort: '0',
+                                      isDefault: false,
+                                    }
+                              ),
+                            }))
+                          }
+                        />
+                        <span>
+                          Modo configuración (fijos + grupos). El checkbox es un <strong>atajo</strong>: todo pasa a{' '}
+                          <strong>fijo</strong>. Si hay piezas de grupo y fijos mezclados, use{' '}
+                          <strong>Regularizar</strong>. Desactivado = componentes opcionales (LEGACY); al desactivar se
+                          pierden los grupos.
+                        </span>
+                      </label>
+                      {itemForm.kitConfigMode !== 'BUILDER' && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost mono"
+                          style={{ alignSelf: 'flex-start', fontSize: 11 }}
+                          onClick={openKitRegularizeFromForm}
+                        >
+                          Regularizar…
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="form-grid">
+                    <label>
+                      <span className="fg-lbl">
+                        Precio unitario nacional (USD) {isKitItem ? '— calculado' : '*'}
+                      </span>
+                      {isKitItem ? (
+                        <div className="form-input mono" style={{ opacity: 0.9 }}>
+                          {kitRangeLabel}
+                          {kitMin !== kitMax ? ' (rango)' : ' (componentes)'}
+                        </div>
+                      ) : (
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          className="form-input mono"
+                          required
+                          value={itemForm.unitPrice}
+                          onChange={(e) => setItemForm((f) => ({ ...f, unitPrice: e.target.value }))}
+                        />
+                      )}
+                    </label>
+                    <label>
+                      <span className="fg-lbl">Orden (opcional)</span>
+                      <input
+                        type="number"
+                        className="form-input mono"
+                        value={itemForm.sortOrder}
+                        onChange={(e) => setItemForm((f) => ({ ...f, sortOrder: e.target.value }))}
+                      />
+                    </label>
+                  </div>
+
+                  {!isKitItem && (
+                    <>
+                      <label className="chk-row">
+                        <input
+                          type="checkbox"
+                          checked={!!itemForm.hasDualPrice}
+                          onChange={(e) =>
+                            setItemForm((f) => ({
+                              ...f,
+                              hasDualPrice: e.target.checked,
+                              intlPriceAdjustPct: e.target.checked ? f.intlPriceAdjustPct : '',
+                            }))
+                          }
+                        />
+                        <span>Precio internacional distinto al nacional</span>
+                      </label>
+                      {itemForm.hasDualPrice && (
+                        <div className="form-grid">
+                          <label>
+                            <span className="fg-lbl">Ajuste % (− descuento / + incremento)</span>
+                            <input
+                              type="number"
+                              step="0.01"
+                              className="form-input mono"
+                              placeholder="ej. -15"
+                              value={itemForm.intlPriceAdjustPct}
+                              onChange={(e) => {
+                                const raw = e.target.value;
+                                const nat = parseFloat(String(itemForm.unitPrice).replace(',', '.')) || 0;
+                                const pct = parseFloat(String(raw).replace(',', '.'));
+                                const patch = { intlPriceAdjustPct: raw };
+                                if (Number.isFinite(pct)) {
+                                  patch.unitPriceIntl = String(
+                                    Math.round(nat * (1 + pct / 100) * 100) / 100
+                                  );
+                                }
+                                setItemForm((f) => ({ ...f, ...patch }));
+                              }}
+                            />
+                            <span className="muted mono" style={{ fontSize: 10 }}>
+                              Nacional × (1 + %/100). Ej. 500 y −15% → 425
+                            </span>
+                          </label>
+                          <label>
+                            <span className="fg-lbl">Precio internacional (USD)</span>
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              className="form-input mono"
+                              value={itemForm.unitPriceIntl}
+                              onChange={(e) =>
+                                setItemForm((f) => ({
+                                  ...f,
+                                  unitPriceIntl: e.target.value,
+                                  intlPriceAdjustPct: '',
+                                }))
+                              }
+                            />
+                            <span className="muted mono" style={{ fontSize: 10 }}>
+                              Si edita el precio a mano se limpia el % (queda absoluto)
+                            </span>
+                          </label>
+                        </div>
+                      )}
+                    </>
+                  )}
+
+                  <div className="catalog-item-form__flags">
+                    <label className="chk-row">
+                      <input
+                        type="checkbox"
+                        checked={itemForm.active}
+                        onChange={(e) => setItemForm((f) => ({ ...f, active: e.target.checked }))}
+                      />
+                      <span>Activo</span>
+                    </label>
+                    <label className="chk-row">
+                      <input
+                        type="checkbox"
+                        checked={itemForm.released !== false}
+                        onChange={(e) => setItemForm((f) => ({ ...f, released: e.target.checked }))}
+                      />
+                      <span>
+                        Liberar al catálogo (semiadmin y comercial). Si se desmarca, solo lo ven admin y
+                        superusuario.
+                      </span>
+                    </label>
+                    {itemCat?.isTelemetryCategory !== true && (
+                      <label className="chk-row">
+                        <input
+                          type="checkbox"
+                          checked={itemForm.telemetryEligible === true}
+                          onChange={(e) =>
+                            setItemForm((f) => ({ ...f, telemetryEligible: e.target.checked }))
+                          }
+                        />
+                        <span>
+                          Usable en telemetría (además de su categoría). Entra al bloque del kit sin mudarse a TEL.
+                        </span>
+                      </label>
+                    )}
+                  </div>
+
+                  <CatalogItemDependenciesEditor
+                    excludeItemId={modalItem === 'edit' ? itemForm._id : null}
+                    catalogItems={items}
+                    value={itemForm.dependencies}
+                    onChange={(dependencies) => setItemForm((f) => ({ ...f, dependencies }))}
+                    kitMode={isKitItem}
+                    kitConfigMode={itemForm.kitConfigMode || 'LEGACY'}
+                    onNestedKitConfigured={() => load({ fresh: true })}
+                  />
                 </>
               );
             })()}
-            <label>
-              <span className="fg-lbl">Orden (opcional)</span>
-              <input
-                type="number"
-                className="form-input mono"
-                value={itemForm.sortOrder}
-                onChange={(e) => setItemForm((f) => ({ ...f, sortOrder: e.target.value }))}
-              />
-            </label>
-            <label className="chk-row">
-              <input
-                type="checkbox"
-                checked={itemForm.active}
-                onChange={(e) => setItemForm((f) => ({ ...f, active: e.target.checked }))}
-              />
-              <span>Activo</span>
-            </label>
-            <label className="chk-row">
-              <input
-                type="checkbox"
-                checked={itemForm.released !== false}
-                onChange={(e) => setItemForm((f) => ({ ...f, released: e.target.checked }))}
-              />
-              <span>Liberar al catálogo (semiadmin y comercial). Si se desmarca, solo lo ven admin y superusuario.</span>
-            </label>
-            {categories.find((c) => c.id === itemForm.categoryId)?.isTelemetryCategory !== true && (
-              <label className="chk-row">
-                <input
-                  type="checkbox"
-                  checked={itemForm.telemetryEligible === true}
-                  onChange={(e) => setItemForm((f) => ({ ...f, telemetryEligible: e.target.checked }))}
-                />
-                <span>Usable en telemetría (además de su categoría). Entra al bloque del kit sin mudarse a TEL.</span>
-              </label>
-            )}
-            <CatalogItemDependenciesEditor
-              excludeItemId={modalItem === 'edit' ? itemForm._id : null}
-              catalogItems={items}
-              value={itemForm.dependencies}
-              onChange={(dependencies) => setItemForm((f) => ({ ...f, dependencies }))}
-            />
           </form>
         </Modal>
       )}
         </>
       )}
+
+      <CatalogKitRegularizeModal
+        open={!!kitReg}
+        title={
+          kitReg
+            ? `Regularizar — ${kitReg.codigo || ''} ${kitReg.descripcion ? `· ${kitReg.descripcion}` : ''}`
+            : 'Regularizar'
+        }
+        dependencies={kitReg?.dependencies || []}
+        catalogItems={items}
+        busy={kitRegBusy}
+        onClose={() => !kitRegBusy && setKitReg(null)}
+        onApply={applyKitRegularize}
+      />
 
       <CatalogHistoryModal
         open={!!historyTarget}

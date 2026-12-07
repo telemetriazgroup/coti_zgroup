@@ -14,6 +14,7 @@ const ALLOWED_TABLES = [
   'catalog_categories',
   'catalog_items',
   'catalog_item_dependencies',
+  'catalog_kit_regularize_log',
   'measure_units',
   'catalog_item_requests',
   'catalog_change_log',
@@ -30,6 +31,7 @@ const ALLOWED_TABLES = [
 /** Tablas solo lectura (auditoría / tokens). */
 const READONLY_TABLES = new Set([
   'catalog_change_log',
+  'catalog_kit_regularize_log',
   'project_audit_log',
   'user_activity_log',
   'project_budget_revisions',

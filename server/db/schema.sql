@@ -377,8 +377,12 @@ CREATE TABLE catalog_items (
   unidad        VARCHAR(30) NOT NULL DEFAULT 'UND',
   tipo          item_tipo NOT NULL DEFAULT 'ACTIVO',
   unit_price    NUMERIC(12,2) NOT NULL DEFAULT 0,
+  unit_price_min NUMERIC(12,2),
   unit_price_intl NUMERIC(12,2),
   has_dual_price BOOLEAN NOT NULL DEFAULT false,
+  intl_price_adjust_pct NUMERIC(8,2),
+  kit_config_mode VARCHAR(16) NOT NULL DEFAULT 'LEGACY'
+                    CHECK (kit_config_mode IN ('LEGACY', 'BUILDER')),
   active        BOOLEAN NOT NULL DEFAULT true,
   released      BOOLEAN NOT NULL DEFAULT true,
   telemetry_eligible BOOLEAN NOT NULL DEFAULT false,
@@ -400,6 +404,12 @@ CREATE TABLE catalog_item_dependencies (
   child_item_id   UUID NOT NULL REFERENCES catalog_items(id) ON DELETE RESTRICT,
   qty             NUMERIC(10,3) NOT NULL DEFAULT 1 CHECK (qty > 0),
   sort_order      INTEGER NOT NULL DEFAULT 0,
+  dep_role        VARCHAR(16) NOT NULL DEFAULT 'OPTION'
+                    CHECK (dep_role IN ('FIXED', 'OPTION')),
+  option_group_key VARCHAR(64),
+  option_group_label VARCHAR(300),
+  option_group_sort INT NOT NULL DEFAULT 0,
+  is_default      BOOLEAN NOT NULL DEFAULT false,
   created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   CONSTRAINT catalog_item_deps_no_self CHECK (parent_item_id <> child_item_id),
   CONSTRAINT catalog_item_deps_unique UNIQUE (parent_item_id, child_item_id)
@@ -407,6 +417,52 @@ CREATE TABLE catalog_item_dependencies (
 
 CREATE INDEX idx_catalog_item_deps_parent ON catalog_item_dependencies(parent_item_id);
 CREATE INDEX idx_catalog_item_deps_child ON catalog_item_dependencies(child_item_id);
+CREATE INDEX idx_catalog_item_deps_group ON catalog_item_dependencies(parent_item_id, option_group_key);
+
+-- Historial REGULARIZAR LEGACY → BUILDER (revertible por SUPERUSER)
+CREATE TABLE catalog_kit_regularize_log (
+  id                UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  catalog_item_id   UUID NOT NULL REFERENCES catalog_items(id) ON DELETE CASCADE,
+  item_codigo       VARCHAR(50),
+  item_descripcion  VARCHAR(300),
+  before_snapshot   JSONB NOT NULL,
+  after_snapshot    JSONB NOT NULL,
+  excluded_deps     JSONB NOT NULL DEFAULT '[]'::jsonb,
+  status            VARCHAR(16) NOT NULL DEFAULT 'APPLIED'
+                      CHECK (status IN ('APPLIED', 'REVERTED')),
+  migrated_by       UUID REFERENCES users(id) ON DELETE SET NULL,
+  migrated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  reverted_by       UUID REFERENCES users(id) ON DELETE SET NULL,
+  reverted_at       TIMESTAMPTZ,
+  notes             TEXT
+);
+
+CREATE INDEX idx_kit_reg_log_item ON catalog_kit_regularize_log(catalog_item_id);
+CREATE INDEX idx_kit_reg_log_status ON catalog_kit_regularize_log(status);
+CREATE INDEX idx_kit_reg_log_migrated ON catalog_kit_regularize_log(migrated_at DESC);
+
+-- Grupos de ítems con % de ajuste internacional compartido
+CREATE TABLE catalog_intl_price_groups (
+  id          UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  nombre      VARCHAR(120) NOT NULL,
+  adjust_pct  NUMERIC(8,2) NOT NULL DEFAULT 0,
+  notes       TEXT,
+  active      BOOLEAN NOT NULL DEFAULT true,
+  created_by  UUID REFERENCES users(id) ON DELETE SET NULL,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT catalog_intl_price_groups_nombre_unique UNIQUE (nombre)
+);
+
+CREATE TABLE catalog_intl_price_group_items (
+  group_id        UUID NOT NULL REFERENCES catalog_intl_price_groups(id) ON DELETE CASCADE,
+  catalog_item_id UUID NOT NULL REFERENCES catalog_items(id) ON DELETE CASCADE,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (group_id, catalog_item_id)
+);
+
+CREATE INDEX idx_catalog_intl_price_group_items_item
+  ON catalog_intl_price_group_items(catalog_item_id);
 
 -- ─── MEASURE UNITS (sufijos: UND, GLN, …) ─────────────────────
 
@@ -731,4 +787,8 @@ CREATE TRIGGER trg_odoo_partners_updated_at
 
 CREATE TRIGGER trg_odoo_sync_state_updated_at
   BEFORE UPDATE ON odoo_sync_state
+  FOR EACH ROW EXECUTE FUNCTION update_updated_at();
+
+CREATE TRIGGER trg_catalog_intl_price_groups_updated_at
+  BEFORE UPDATE ON catalog_intl_price_groups
   FOR EACH ROW EXECUTE FUNCTION update_updated_at();

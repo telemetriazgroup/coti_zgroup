@@ -9,7 +9,26 @@ const {
   fetchItemWithCategory,
   normalizeKitDiscountPct,
   applyKitDiscount,
+  validateKitSelection,
 } = require('./catalogKit');
+
+async function assertNoOpaqueNestedKits(client, includedLines) {
+  for (const line of includedLines || []) {
+    if ((line.componentGroupKey || '').startsWith('nested:')) continue;
+    const { rows: catRows } = await client.query(
+      `SELECT c.is_kit_category FROM catalog_items i
+       JOIN catalog_categories c ON c.id = i.category_id WHERE i.id = $1`,
+      [line.catalogItemId]
+    );
+    if (catRows[0]?.is_kit_category === true) {
+      return {
+        errorCode: 'KIT_NESTED_REQUIRED',
+        message: 'Configure el producto final anidado antes de guardar (no se admite como línea opaca)',
+      };
+    }
+  }
+  return null;
+}
 const { resolveUnitPrice, getProjectQuotationMarket } = require('./pricingMarket');
 const { pricesDiffer } = require('./projectItemPriceApproval');
 const { prepareBundleTelemetry } = require('./telemetryAccess');
@@ -209,6 +228,10 @@ function mapCompRowToLine(r, { fromTemplate }) {
 
 function isTemplateGroupRow(r) {
   const key = r.component_group_key || 'template';
+  // Plantilla BOM: template / fixed / opt:* / nested:* (no extras ni telemetría)
+  if (key === 'telemetry' || key.startsWith('extra-') || key.startsWith('imp-')) return false;
+  if (key === 'template' || key === 'fixed') return true;
+  if (key.startsWith('opt:') || key.startsWith('nested:')) return true;
   const sort = Number(r.component_group_sort) || 0;
   return key === 'template' && sort === 0;
 }
@@ -257,6 +280,10 @@ async function fetchBundleEditPayload(projectId, bundleId, client = null) {
   const bundle = bundleRows[0];
   if (!bundle) return null;
 
+  const kitMeta = bundle.catalog_item_id
+    ? await fetchItemWithCategory(bundle.catalog_item_id, client)
+    : null;
+
   const deps = bundle.catalog_item_id
     ? await fetchDirectDependencies(bundle.catalog_item_id, client)
     : [];
@@ -276,6 +303,17 @@ async function fetchBundleEditPayload(projectId, bundleId, client = null) {
   const usedTemplateRowIds = new Set();
 
   for (const dep of deps) {
+    const nestedKey = `nested:${dep.childItemId}`;
+    const nestedKeyByCode = dep.child?.codigo ? `nested:${dep.child.codigo}` : null;
+    const hasNestedExpansion = compRows.some(
+      (r) =>
+        r.component_group_key === nestedKey ||
+        (nestedKeyByCode && r.component_group_key === nestedKeyByCode)
+    );
+    // Si el hijo KIT ya está expandido, no agregar línea opaca
+    if (hasNestedExpansion && dep.child?.isKit) {
+      continue;
+    }
     const existing = templateRows.find(
       (r) => r.catalog_item_id === dep.childItemId && !usedTemplateRowIds.has(r.id)
     );
@@ -283,6 +321,8 @@ async function fetchBundleEditPayload(projectId, bundleId, client = null) {
       usedTemplateRowIds.add(existing.id);
       lines.push(mapCompRowToLine(existing, { fromTemplate: true }));
     } else {
+      const role = dep.role || 'OPTION';
+      const isBuilderDep = String(kitMeta?.kit_config_mode || '').toUpperCase() === 'BUILDER';
       lines.push({
         catalogItemId: dep.childItemId,
         codigo: dep.child?.codigo || '',
@@ -292,11 +332,29 @@ async function fetchBundleEditPayload(projectId, bundleId, client = null) {
         unitPrice: dep.child?.unitPrice != null ? Number(dep.child.unitPrice) : 0,
         qtyPerMain: Number(dep.qty) || 1,
         qty: Math.round(Number(dep.qty) * mainQty * 1000) / 1000,
-        included: false,
+        included: isBuilderDep && role === 'FIXED',
         fromTemplate: true,
-        componentGroupKey: 'template',
-        componentGroupLabel: null,
-        componentGroupSort: 0,
+        depRole: role,
+        optionGroupKey: dep.optionGroupKey || null,
+        optionGroupLabel: dep.optionGroupLabel || null,
+        componentGroupKey:
+          isBuilderDep && role === 'OPTION' && dep.optionGroupKey
+            ? `opt:${dep.optionGroupKey}`
+            : isBuilderDep && role === 'FIXED'
+              ? 'fixed'
+              : 'template',
+        componentGroupLabel:
+          isBuilderDep && role === 'OPTION'
+            ? dep.optionGroupLabel || dep.optionGroupKey
+            : isBuilderDep && role === 'FIXED'
+              ? 'Equipos fijos'
+              : null,
+        componentGroupSort:
+          isBuilderDep && role === 'FIXED'
+            ? 0
+            : isBuilderDep && role === 'OPTION'
+              ? 10 + (Number(dep.optionGroupSort) || 0)
+              : 0,
       });
     }
   }
@@ -317,6 +375,50 @@ async function fetchBundleEditPayload(projectId, bundleId, client = null) {
     return String(a.codigo || '').localeCompare(String(b.codigo || ''));
   });
 
+  const mode =
+    kitMeta && String(kitMeta.kit_config_mode || '').toUpperCase() === 'BUILDER' ? 'BUILDER' : 'LEGACY';
+
+  // Marcar líneas plantilla que siguen siendo KIT (sin expandir) para reconfigurar
+  const enrichedLines = [];
+  for (const line of lines) {
+    const groupKey = String(line.componentGroupKey || '');
+    const isNestedLeaf = groupKey.startsWith('nested:');
+    let isNestedKit = false;
+    if (line.catalogItemId && !isNestedLeaf) {
+      const { rows: catRows } = await q(
+        `SELECT c.is_kit_category FROM catalog_items i
+         JOIN catalog_categories c ON c.id = i.category_id WHERE i.id = $1`,
+        [line.catalogItemId]
+      );
+      isNestedKit = catRows[0]?.is_kit_category === true;
+    }
+    const nestedParentId = isNestedLeaf ? groupKey.slice('nested:'.length) : null;
+    const dep = deps.find((d) => d.childItemId === line.catalogItemId);
+    const parentDep = nestedParentId
+      ? deps.find((d) => d.childItemId === nestedParentId || d.child?.codigo === nestedParentId)
+      : null;
+    const label = line.componentGroupLabel || '';
+    const nestedParentCodigo = parentDep?.child?.codigo
+      || (label.startsWith('Anidado — ') ? label.slice('Anidado — '.length) : null);
+    enrichedLines.push({
+      ...line,
+      isNestedKit,
+      nestedConfigured: isNestedLeaf || line.nestedConfigured === true,
+      nestedParentId: nestedParentId || line.nestedParentId || null,
+      nestedParentCodigo: nestedParentCodigo || line.nestedParentCodigo || null,
+      nestedDefault: false,
+      depRole:
+        parentDep?.role ||
+        dep?.role ||
+        line.depRole ||
+        (mode === 'BUILDER' ? 'OPTION' : 'OPTION'),
+      optionGroupKey:
+        parentDep?.optionGroupKey || dep?.optionGroupKey || line.optionGroupKey || null,
+      optionGroupLabel:
+        parentDep?.optionGroupLabel || dep?.optionGroupLabel || line.optionGroupLabel || null,
+    });
+  }
+
   return {
     bundleId: bundle.id,
     catalogItemId: bundle.catalog_item_id,
@@ -325,13 +427,14 @@ async function fetchBundleEditPayload(projectId, bundleId, client = null) {
     descripcion: bundle.kit_descripcion || bundle.display_name,
     unidad: bundle.unidad || 'UND',
     tipo: bundle.tipo || 'ACTIVO',
+    kitConfigMode: mode,
     instanceLabel: bundle.instance_label,
     displayName: bundle.display_name,
     mainQty: bundle.qty != null ? Number(bundle.qty) : 1,
     unitPrice: bundle.unit_price != null ? Number(bundle.unit_price) : 0,
     discountPct: bundle.discount_pct != null ? Number(bundle.discount_pct) : 0,
     telemetryEnabled: bundle.telemetry_enabled === true,
-    lines,
+    lines: enrichedLines,
   };
 }
 
@@ -347,11 +450,24 @@ async function createProjectBundle(
     return { errorCode: 'NOT_KIT_ITEM', message: 'El ítem no es un producto final (KIT)' };
   }
 
+  const catalogDeps = await fetchDirectDependencies(catalogItemId, client);
+  const selectionCheck = validateKitSelection(
+    { kit_config_mode: kit.kit_config_mode },
+    lines,
+    catalogDeps
+  );
+  if (!selectionCheck.ok) {
+    return { errorCode: selectionCheck.code, message: selectionCheck.message };
+  }
+
   const telemetry = await prepareBundleTelemetry(client, lines, telemetryEnabled, actorRole);
   if (telemetry.errorCode) return telemetry;
 
   const market = await getProjectQuotationMarket(projectId, client);
   const included = await resolveKitLinesForMarket(client, telemetry.lines, market, { preserveOverrides: true });
+
+  const nestedBlock = await assertNoOpaqueNestedKits(client, included);
+  if (nestedBlock) return nestedBlock;
 
   const parsedLabel = parseInstanceLabel(instanceLabel, 'ZONA 1');
   if (typeof parsedLabel === 'object' && parsedLabel.errorCode) return parsedLabel;
@@ -464,7 +580,8 @@ async function updateProjectBundle(
   { projectId, userId, bundleId, instanceLabel, displayName, qty, lines, discountPct, telemetryEnabled, ip, preservePriceOverrides = true, actorRole }
 ) {
   const { rows: bundleRows } = await client.query(
-    `SELECT b.*, i.descripcion AS kit_descripcion, i.codigo AS kit_codigo, i.unidad, i.tipo
+    `SELECT b.*, i.descripcion AS kit_descripcion, i.codigo AS kit_codigo, i.unidad, i.tipo,
+            i.kit_config_mode
      FROM project_item_bundles b
      LEFT JOIN catalog_items i ON i.id = b.catalog_item_id
      WHERE b.id = $1 AND b.project_id = $2`,
@@ -473,6 +590,18 @@ async function updateProjectBundle(
   const bundle = bundleRows[0];
   if (!bundle) {
     return { errorCode: 'NOT_FOUND', message: 'Conjunto no encontrado' };
+  }
+
+  if (bundle.catalog_item_id) {
+    const catalogDeps = await fetchDirectDependencies(bundle.catalog_item_id, client);
+    const selectionCheck = validateKitSelection(
+      { kit_config_mode: bundle.kit_config_mode },
+      lines,
+      catalogDeps
+    );
+    if (!selectionCheck.ok) {
+      return { errorCode: selectionCheck.code, message: selectionCheck.message };
+    }
   }
 
   const telemetry = await prepareBundleTelemetry(client, lines, telemetryEnabled, actorRole);
@@ -506,6 +635,9 @@ async function updateProjectBundle(
   const included = await resolveKitLinesForMarket(client, linesWithPrices, market, {
     preserveOverrides: preservePriceOverrides,
   });
+
+  const nestedBlock = await assertNoOpaqueNestedKits(client, included);
+  if (nestedBlock) return nestedBlock;
 
   const parsedLabel = parseInstanceLabel(instanceLabel, bundle.instance_label || 'ZONA 1');
   if (typeof parsedLabel === 'object' && parsedLabel.errorCode) return parsedLabel;

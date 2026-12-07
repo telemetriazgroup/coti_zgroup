@@ -192,3 +192,24 @@ Además de ver y restaurar archivados y de leer la bitácora:
 - consultar y restaurar revisiones del presupuesto (historial tipo versiones)
 
 Esas pantallas viven bajo `/superusuario` y las rutas `/api` correspondientes rechazan cualquier otro rol.
+
+
+## Productos finales — rangos, modo builder y anidación
+
+Observación de producto (implementado):
+
+1. **Rango de precio (modo legacy):** en catálogo el PF muestra `mín – máx`, donde mín es el componente más barato (qty×precio) y máx la suma de todos. En presupuesto se elige una o más dependencias; el total es la suma de lo incluido (mínimo una).
+2. **Editor de dependencias:** al armar el PF se muestra P. unit. y subtotal por componente, no solo cantidades.
+3. **Modo configuración (checkbox en el ítem PF, default apagado = legacy):**
+   - Sección de **equipos fijos** (siempre incluidos).
+   - **Grupos de opción** (radio: exactamente una por grupo), con cantidades y precios.
+4. **PF dentro de PF:** al cotizar, un hijo que sea producto final no queda como línea opaca: hay que **configurarlo** (selector anidado) y se aplanan sus hojas bajo el grupo `nested:<id>`. El precio de cada hoja respeta el mercado del proyecto (NACIONAL / INTERNACIONAL).
+5. Migración segura: ítems existentes quedan en `kit_config_mode = LEGACY` sin cambios de comportamiento salvo el rango en listado y la exigencia de ≥1 componente al guardar el conjunto.
+
+
+## Importación masiva y precio internacional
+
+1. **JSON SUPERUSER (v2):** exporta e importa `catalogItemDependencies`, prefijos de categoría (`codigo_prefix`, `next_seq`, flags kit/telemetría) y campos dual/kit del ítem. Antes el JSON traía prefijos en el archivo pero el import los ignoraba y las dependencias no se exportaban.
+2. **Excel catálogo:** hoja *Catálogo* con Prefijo / Precio Intl / Dual / Ajuste %; hoja *Dependencias* (padre→hijo). Al importar se aplican deps por código y se puede actualizar el prefijo de la categoría.
+3. **Precio intl por %:** en el ítem, con dual activo, campo ajuste % (−descuento / +incremento) calcula `unit_price_intl`. Queda en `intl_price_adjust_pct`.
+4. **Módulo masivo:** Catálogo → *Precio intl masivo* (ADMIN/SUPERUSER) para previsualizar y aplicar un % a muchos ítems no-kit.

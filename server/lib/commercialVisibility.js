@@ -189,6 +189,10 @@ function sanitizeCatalogItem(item) {
     ...item,
     unitPrice: null,
     unitPriceIntl: null,
+    unitPriceMin: null,
+    unitPriceMax: null,
+    priceLabel: null,
+    intlPriceAdjustPct: null,
   };
 }
 
@@ -214,6 +218,9 @@ function sanitizeKitTemplate(userRow, template) {
     ...template,
     templatePrice: null,
     unitPrice: null,
+    unitPriceMin: null,
+    unitPriceMax: null,
+    priceLabel: null,
     lines: (template.lines || []).map(sanitizePriceLine),
   };
 }

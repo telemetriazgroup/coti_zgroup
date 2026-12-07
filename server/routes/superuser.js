@@ -16,6 +16,10 @@ const {
   clearLoginLockout,
   clearLoginLockoutByUserId,
 } = require('../lib/loginLockout');
+const {
+  listKitRegularizeLogs,
+  revertKitRegularize,
+} = require('../lib/catalogKitRegularize');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -129,6 +133,11 @@ router.post('/import/preview', receiveImportFile, async (req, res) => {
           clients: (mods.clients || []).length,
           catalogCategories: (mods.catalogCategories || []).length,
           catalogItems: (mods.catalogItems || []).length,
+          catalogItemDependencies: (
+            mods.catalogItemDependencies ||
+            mods.catalog_item_dependencies ||
+            []
+          ).length,
           projects: (mods.projects || []).length,
           projectItems: (mods.projectItems || []).length,
           projectBundles: (mods.projectBundles || []).length,
@@ -229,6 +238,87 @@ router.put('/db/tables/:table/rows', async (req, res) => {
   }
 });
 
+// ─── GET /api/superuser/demo-pc — estado modo demo Alienware / PC ─
+router.get('/demo-pc', async (req, res) => {
+  try {
+    const { getDemoPcStatus } = require('../db/seed-demo-alienware');
+    const status = await getDemoPcStatus(pool);
+    return res.json({ success: true, data: status });
+  } catch (err) {
+    console.error('[SUPERUSER] demo-pc status:', err);
+    return res.status(500).json({ success: false, error: { code: 'SERVER_ERROR', message: 'Error interno' } });
+  }
+});
+
+// ─── POST /api/superuser/demo-pc/activate — carga/reactiva catálogo DEMO PC ─
+router.post('/demo-pc/activate', async (req, res) => {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { seedDemoAlienware, getDemoPcStatus } = require('../db/seed-demo-alienware');
+    const stats = await seedDemoAlienware(client, req.user.id);
+    await client.query('COMMIT');
+    try {
+      await invalidateCatalogCache();
+    } catch (_) {
+      /* ignore */
+    }
+    const status = await getDemoPcStatus(pool);
+    return res.json({
+      success: true,
+      data: {
+        ...status,
+        seeded: stats,
+        message:
+          'Modo demo PC activado. Catálogo DEMO PC · … disponible (DPF-0002 = Aurora + GPU anidado).',
+      },
+    });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    console.error('[SUPERUSER] demo-pc activate:', err);
+    return res.status(500).json({
+      success: false,
+      error: { code: 'SERVER_ERROR', message: err.message || 'No se pudo activar el demo' },
+    });
+  } finally {
+    client.release();
+  }
+});
+
+// ─── POST /api/superuser/demo-pc/deactivate — oculta demo (soft) ─
+router.post('/demo-pc/deactivate', async (req, res) => {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { deactivateDemoPc, getDemoPcStatus } = require('../db/seed-demo-alienware');
+    const result = await deactivateDemoPc(client);
+    await client.query('COMMIT');
+    try {
+      await invalidateCatalogCache();
+    } catch (_) {
+      /* ignore */
+    }
+    const status = await getDemoPcStatus(pool);
+    return res.json({
+      success: true,
+      data: {
+        ...status,
+        ...result,
+        message: 'Modo demo PC desactivado. Las categorías DEMO PC quedan inactivas (no se borran).',
+      },
+    });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    console.error('[SUPERUSER] demo-pc deactivate:', err);
+    return res.status(500).json({
+      success: false,
+      error: { code: 'SERVER_ERROR', message: err.message || 'No se pudo desactivar el demo' },
+    });
+  } finally {
+    client.release();
+  }
+});
+
 // ─── GET /api/superuser/login-lockouts — cuentas bloqueadas por intentos ─
 router.get('/login-lockouts', async (req, res) => {
   try {
@@ -268,6 +358,53 @@ router.post('/login-lockouts/reset', async (req, res) => {
   } catch (err) {
     console.error('[SUPERUSER] login-lockouts reset:', err);
     return res.status(500).json({ success: false, error: { code: 'SERVER_ERROR', message: 'Error interno' } });
+  }
+});
+
+// ─── GET /api/superuser/kit-regularize-log — migraciones LEGACY→BUILDER ─
+router.get('/kit-regularize-log', async (req, res) => {
+  try {
+    const rows = await listKitRegularizeLogs({
+      limit: parseInt(req.query.limit || '100', 10) || 100,
+      status: req.query.status || null,
+      itemId: req.query.itemId || null,
+    });
+    return res.json({ success: true, data: rows });
+  } catch (err) {
+    console.error('[SUPERUSER] kit-regularize-log:', err);
+    return res.status(500).json({ success: false, error: { code: 'SERVER_ERROR', message: 'Error interno' } });
+  }
+});
+
+// ─── POST /api/superuser/kit-regularize-log/:id/revert ─
+router.post('/kit-regularize-log/:id/revert', async (req, res) => {
+  try {
+    const result = await revertKitRegularize({
+      logId: req.params.id,
+      actorId: req.user.id,
+    });
+    return res.json({
+      success: true,
+      data: {
+        ...result,
+        message: `Migración revertida. El ítem volvió a modo ${result.restoredMode} con ${result.dependencyCount} componentes.`,
+      },
+    });
+  } catch (err) {
+    const code = err.code || 'SERVER_ERROR';
+    const status =
+      code === 'NOT_FOUND' || code === 'ITEM_GONE'
+        ? 404
+        : code === 'ALREADY_REVERTED'
+          ? 409
+          : code === 'INVALID_DEPS' || code === 'INVALID_KIT'
+            ? 400
+            : 500;
+    if (status === 500) console.error('[SUPERUSER] kit-regularize revert:', err);
+    return res.status(status).json({
+      success: false,
+      error: { code: typeof code === 'string' ? code : 'SERVER_ERROR', message: err.message || 'No se pudo revertir' },
+    });
   }
 });
 

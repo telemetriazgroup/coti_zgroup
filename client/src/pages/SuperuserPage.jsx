@@ -28,6 +28,33 @@ export function SuperuserPage() {
   const [odooLink, setOdooLink] = useState(null);
   const fileRef = useRef(null);
   const [unlockEmail, setUnlockEmail] = useState('');
+  const [demoPc, setDemoPc] = useState(null);
+  const [demoPcBusy, setDemoPcBusy] = useState(false);
+  const [kitRegLogs, setKitRegLogs] = useState([]);
+  const [kitRegLoading, setKitRegLoading] = useState(true);
+  const [kitRegBusyId, setKitRegBusyId] = useState(null);
+  const [kitRegDetail, setKitRegDetail] = useState(null);
+
+  const loadDemoPc = useCallback(async () => {
+    try {
+      const data = await api.get('/api/superuser/demo-pc');
+      setDemoPc(data);
+    } catch (e) {
+      setDemoPc({ error: e.message });
+    }
+  }, []);
+
+  const loadKitRegLogs = useCallback(async () => {
+    setKitRegLoading(true);
+    try {
+      const data = await api.get('/api/superuser/kit-regularize-log?limit=100');
+      setKitRegLogs(Array.isArray(data) ? data : []);
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setKitRegLoading(false);
+    }
+  }, []);
 
   const loadAudit = useCallback(async () => {
     setAuditLoading(true);
@@ -90,7 +117,63 @@ export function SuperuserPage() {
     loadLockouts();
     loadOdooHealth();
     loadOdooSettings();
-  }, [loadAudit, loadLockouts, loadOdooHealth, loadOdooSettings]);
+    loadDemoPc();
+    loadKitRegLogs();
+  }, [loadAudit, loadLockouts, loadOdooHealth, loadOdooSettings, loadDemoPc, loadKitRegLogs]);
+
+  async function revertKitReg(row) {
+    if (!row?.id) return;
+    if (
+      !window.confirm(
+        `¿Revertir la regularización de ${row.itemCodigo || row.catalogItemId}? Se restaurará el BOM LEGACY original.`
+      )
+    ) {
+      return;
+    }
+    setErr(null);
+    setMsg(null);
+    setKitRegBusyId(row.id);
+    try {
+      const data = await api.post(`/api/superuser/kit-regularize-log/${row.id}/revert`);
+      setMsg(data.message || 'Migración revertida.');
+      setKitRegDetail(null);
+      await loadKitRegLogs();
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setKitRegBusyId(null);
+    }
+  }
+
+  async function activateDemoPc() {
+    setErr(null);
+    setMsg(null);
+    setDemoPcBusy(true);
+    try {
+      const data = await api.post('/api/superuser/demo-pc/activate');
+      setDemoPc(data);
+      setMsg(data.message || 'Modo demo PC activado.');
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setDemoPcBusy(false);
+    }
+  }
+
+  async function deactivateDemoPc() {
+    setErr(null);
+    setMsg(null);
+    setDemoPcBusy(true);
+    try {
+      const data = await api.post('/api/superuser/demo-pc/deactivate');
+      setDemoPc(data);
+      setMsg(data.message || 'Modo demo PC desactivado.');
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setDemoPcBusy(false);
+    }
+  }
 
   async function triggerOdooProject() {
     setErr(null);
@@ -292,6 +375,183 @@ export function SuperuserPage() {
           {msg}
         </div>
       )}
+
+      <div className="panel" style={{ marginBottom: 16 }}>
+        <h2 className="panel-title">Modo demo — PC Alienware</h2>
+        <p className="muted mono" style={{ fontSize: 12, marginBottom: 12 }}>
+          Catálogo de referencia (no se carga al arrancar). Actívelo para simular productos finales anidados,
+          defaults, precio NAT/INTL y grupos de opción. Productos clave: DPF-0001 (módulo GPU), DPF-0002 (Aurora
+          configurador), DPF-0003 (LEGACY), DPF-0004 (export intl).
+        </p>
+        {demoPc?.error ? (
+          <p className="muted">{demoPc.error}</p>
+        ) : demoPc ? (
+          <div className="kpi-grid dash-analytics__kpis" style={{ marginBottom: 12 }}>
+            <div className="kpi-card">
+              <div className="kpi-label mono">Estado</div>
+              <div className="kpi-value" style={{ fontSize: 16 }}>
+                {demoPc.active ? 'Activo' : demoPc.installed ? 'Instalado (off)' : 'No instalado'}
+              </div>
+            </div>
+            <div className="kpi-card">
+              <div className="kpi-label mono">Categorías</div>
+              <div className="kpi-value" style={{ fontSize: 16 }}>
+                {demoPc.categoriesActive || 0}/{demoPc.categories || 0}
+              </div>
+            </div>
+            <div className="kpi-card">
+              <div className="kpi-label mono">Ítems activos</div>
+              <div className="kpi-value" style={{ fontSize: 16 }}>{demoPc.itemsActive || 0}</div>
+            </div>
+          </div>
+        ) : (
+          <p className="muted mono" style={{ fontSize: 12 }}>Cargando estado…</p>
+        )}
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={demoPcBusy}
+            onClick={activateDemoPc}
+          >
+            {demoPcBusy ? 'Aplicando…' : demoPc?.active ? 'Reactivar / actualizar demo' : 'Activar modo demo'}
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            disabled={demoPcBusy || !demoPc?.installed}
+            onClick={deactivateDemoPc}
+          >
+            Desactivar demo
+          </button>
+          <button type="button" className="btn btn-ghost" disabled={demoPcBusy} onClick={loadDemoPc}>
+            Actualizar estado
+          </button>
+        </div>
+      </div>
+
+      <div className="panel" style={{ marginBottom: 16 }}>
+        <h2 className="panel-title">Regularizaciones LEGACY → BUILDER</h2>
+        <p className="muted mono" style={{ fontSize: 12, marginBottom: 12 }}>
+          Historial de migraciones de productos finales (antes / después / excluidos). Puede revertir un registro
+          APPLIED para restaurar el BOM LEGACY original.
+        </p>
+        <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
+          <button type="button" className="btn btn-ghost" disabled={kitRegLoading} onClick={loadKitRegLogs}>
+            {kitRegLoading ? 'Cargando…' : 'Actualizar'}
+          </button>
+        </div>
+        {kitRegLoading && kitRegLogs.length === 0 ? (
+          <p className="muted mono" style={{ fontSize: 12 }}>
+            Cargando…
+          </p>
+        ) : kitRegLogs.length === 0 ? (
+          <p className="muted mono" style={{ fontSize: 12 }}>
+            Sin migraciones registradas.
+          </p>
+        ) : (
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Fecha</th>
+                  <th>Código</th>
+                  <th>Descripción</th>
+                  <th>Antes</th>
+                  <th>Después</th>
+                  <th>Excl.</th>
+                  <th>Estado</th>
+                  <th>Actor</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {kitRegLogs.map((row) => {
+                  const beforeN = row.beforeSnapshot?.dependencies?.length ?? '—';
+                  const afterN = row.afterSnapshot?.dependencies?.length ?? '—';
+                  const exclN = Array.isArray(row.excludedDeps) ? row.excludedDeps.length : 0;
+                  return (
+                    <tr key={row.id}>
+                      <td className="mono" style={{ fontSize: 11 }}>
+                        {row.migratedAt ? new Date(row.migratedAt).toLocaleString() : '—'}
+                      </td>
+                      <td className="mono">{row.itemCodigo || '—'}</td>
+                      <td>{row.itemDescripcion || '—'}</td>
+                      <td className="mono">{beforeN}</td>
+                      <td className="mono">{afterN}</td>
+                      <td className="mono">{exclN}</td>
+                      <td className="mono">{row.status}</td>
+                      <td className="mono" style={{ fontSize: 11 }}>
+                        {row.migratedByEmail || '—'}
+                      </td>
+                      <td>
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            className="btn btn-ghost mono"
+                            style={{ fontSize: 11 }}
+                            onClick={() => setKitRegDetail(row)}
+                          >
+                            Ver
+                          </button>
+                          {row.status === 'APPLIED' && (
+                            <button
+                              type="button"
+                              className="btn btn-ghost mono"
+                              style={{ fontSize: 11, color: 'var(--amber)' }}
+                              disabled={kitRegBusyId === row.id}
+                              onClick={() => revertKitReg(row)}
+                            >
+                              {kitRegBusyId === row.id ? 'Revirtiendo…' : 'Revertir'}
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {kitRegDetail && (
+          <div style={{ marginTop: 12 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
+              <h3 className="mono" style={{ fontSize: 13, margin: 0 }}>
+                Detalle {kitRegDetail.itemCodigo}
+              </h3>
+              <button type="button" className="btn btn-ghost mono" style={{ fontSize: 11 }} onClick={() => setKitRegDetail(null)}>
+                Cerrar
+              </button>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div>
+                <div className="fg-lbl" style={{ marginBottom: 4 }}>
+                  Antes
+                </div>
+                <pre className="mono audit-json" style={{ fontSize: 11, maxHeight: 220, overflow: 'auto' }}>
+                  {JSON.stringify(kitRegDetail.beforeSnapshot, null, 2)}
+                </pre>
+              </div>
+              <div>
+                <div className="fg-lbl" style={{ marginBottom: 4 }}>
+                  Después
+                </div>
+                <pre className="mono audit-json" style={{ fontSize: 11, maxHeight: 220, overflow: 'auto' }}>
+                  {JSON.stringify(
+                    {
+                      after: kitRegDetail.afterSnapshot,
+                      excluded: kitRegDetail.excludedDeps,
+                    },
+                    null,
+                    2
+                  )}
+                </pre>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
 
       <div className="panel" style={{ marginBottom: 16 }}>
         <h2 className="panel-title">Contactos Odoo</h2>

@@ -2930,11 +2930,14 @@ export function ProjectBudgetPage() {
             `/api/catalog/items/${id}/dependency-bundle?qty=${qty}&projectId=${encodeURIComponent(projectId)}`
           )
         }
-        fetchKitTemplate={(id) =>
-          api.get(
-            `/api/catalog/items/${id}/kit-template?qty=1&projectId=${encodeURIComponent(projectId)}`
-          )
-        }
+        fetchKitTemplate={(id, qty = 1, opts = {}) => {
+          const q = new URLSearchParams({
+            qty: String(qty),
+            projectId: String(projectId),
+          });
+          if (opts.expandNested === false) q.set('expandNested', '0');
+          return api.get(`/api/catalog/items/${id}/kit-template?${q.toString()}`);
+        }}
         onClose={() => !kitAddBusy && setKitModal(null)}
         onConfirm={confirmKitAdd}
       />

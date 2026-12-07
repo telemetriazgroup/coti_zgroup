@@ -5,7 +5,7 @@ const { pool } = require('../config/db');
 const { planUserImport, remapUserId } = require('./systemExportUsers');
 const { resequenceProjectItems } = require('./projectItemBundles');
 
-const EXPORT_VERSION = 1;
+const EXPORT_VERSION = 2;
 
 async function deleteFrom(client, sql, params) {
   try {
@@ -28,6 +28,7 @@ async function wipeOperationalKeepingSuperuser(client) {
   await deleteFrom(client, `DELETE FROM project_item_bundles`);
   await deleteFrom(client, `DELETE FROM projects`);
   await deleteFrom(client, `DELETE FROM catalog_item_requests`);
+  await deleteFrom(client, `DELETE FROM catalog_kit_regularize_log`);
   await deleteFrom(client, `DELETE FROM catalog_item_dependencies`);
   await deleteFrom(client, `DELETE FROM catalog_change_log`);
   await deleteFrom(client, `DELETE FROM catalog_items`);
@@ -64,6 +65,7 @@ async function exportSystemData() {
     clients,
     categories,
     catalogItems,
+    catalogItemDependencies,
     projects,
     projectItems,
     projectBundles,
@@ -79,6 +81,9 @@ async function exportSystemData() {
     pool.query(`SELECT * FROM clients ORDER BY razon_social`),
     pool.query(`SELECT * FROM catalog_categories ORDER BY sort_order, nombre`),
     pool.query(`SELECT * FROM catalog_items ORDER BY category_id, sort_order, codigo`),
+    pool.query(
+      `SELECT * FROM catalog_item_dependencies ORDER BY parent_item_id, sort_order, child_item_id`
+    ),
     pool.query(`SELECT * FROM projects ORDER BY created_at`),
     pool.query(`SELECT * FROM project_items ORDER BY project_id, sort_order`),
     pool.query(`SELECT * FROM project_item_bundles ORDER BY project_id, sort_order, created_at`),
@@ -100,6 +105,7 @@ async function exportSystemData() {
       clients: clients.rows,
       catalogCategories: categories.rows,
       catalogItems: catalogItems.rows,
+      catalogItemDependencies: catalogItemDependencies.rows,
       projects: projects.rows,
       projectItems: projectItems.rows,
       projectBundles: projectBundles.rows,
@@ -122,6 +128,7 @@ async function importSystemData(payload, { mode = 'merge', keepUserId = null } =
     clients: 0,
     catalogCategories: 0,
     catalogItems: 0,
+    catalogItemDependencies: 0,
     projects: 0,
     projectItems: 0,
     projectBundles: 0,
@@ -358,36 +365,154 @@ async function importSystemData(payload, { mode = 'merge', keepUserId = null } =
 
     for (const row of m.catalogCategories || []) {
       await client.query(
-        `INSERT INTO catalog_categories (id, nombre, sort_order, active, created_at, updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6)
-         ON CONFLICT (id) DO UPDATE SET nombre = EXCLUDED.nombre, sort_order = EXCLUDED.sort_order, active = EXCLUDED.active`,
-        [row.id, row.nombre, row.sort_order, row.active !== false, row.created_at || new Date(), row.updated_at || new Date()]
+        `INSERT INTO catalog_categories (
+           id, nombre, sort_order, active, created_at, updated_at,
+           codigo_prefix, next_seq, default_apply_adjustment, is_kit_category, is_telemetry_category
+         )
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+         ON CONFLICT (id) DO UPDATE SET
+           nombre = EXCLUDED.nombre,
+           sort_order = EXCLUDED.sort_order,
+           active = EXCLUDED.active,
+           codigo_prefix = COALESCE(EXCLUDED.codigo_prefix, catalog_categories.codigo_prefix),
+           next_seq = COALESCE(EXCLUDED.next_seq, catalog_categories.next_seq),
+           default_apply_adjustment = EXCLUDED.default_apply_adjustment,
+           is_kit_category = EXCLUDED.is_kit_category,
+           is_telemetry_category = EXCLUDED.is_telemetry_category,
+           updated_at = NOW()`,
+        [
+          row.id,
+          row.nombre,
+          row.sort_order != null ? row.sort_order : 0,
+          row.active !== false,
+          row.created_at || new Date(),
+          row.updated_at || new Date(),
+          row.codigo_prefix || null,
+          row.next_seq != null ? row.next_seq : 1,
+          row.default_apply_adjustment !== false,
+          row.is_kit_category === true,
+          row.is_telemetry_category === true,
+        ]
       );
       stats.catalogCategories++;
     }
 
     for (const row of m.catalogItems || []) {
+      const dual = row.has_dual_price === true;
+      const unitPrice = row.unit_price != null ? row.unit_price : 0;
+      const unitPriceIntl =
+        dual && row.unit_price_intl != null ? row.unit_price_intl : unitPrice;
+      const kitMode =
+        String(row.kit_config_mode || 'LEGACY').toUpperCase() === 'BUILDER' ? 'BUILDER' : 'LEGACY';
       await client.query(
-        `INSERT INTO catalog_items (id, category_id, codigo, descripcion, unidad, tipo, unit_price, active, sort_order, created_by, created_at, updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+        `INSERT INTO catalog_items (
+           id, category_id, codigo, descripcion, unidad, tipo,
+           unit_price, unit_price_min, unit_price_intl, has_dual_price,
+           kit_config_mode, intl_price_adjust_pct,
+           active, released, telemetry_eligible, sort_order,
+           created_by, created_at, updated_at
+         )
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
          ON CONFLICT (id) DO UPDATE SET
-           descripcion = EXCLUDED.descripcion, unit_price = EXCLUDED.unit_price, active = EXCLUDED.active`,
+           category_id = EXCLUDED.category_id,
+           codigo = EXCLUDED.codigo,
+           descripcion = EXCLUDED.descripcion,
+           unidad = EXCLUDED.unidad,
+           tipo = EXCLUDED.tipo,
+           unit_price = EXCLUDED.unit_price,
+           unit_price_min = EXCLUDED.unit_price_min,
+           unit_price_intl = EXCLUDED.unit_price_intl,
+           has_dual_price = EXCLUDED.has_dual_price,
+           kit_config_mode = EXCLUDED.kit_config_mode,
+           intl_price_adjust_pct = EXCLUDED.intl_price_adjust_pct,
+           active = EXCLUDED.active,
+           released = EXCLUDED.released,
+           telemetry_eligible = EXCLUDED.telemetry_eligible,
+           sort_order = EXCLUDED.sort_order,
+           updated_at = NOW()`,
         [
           row.id,
           row.category_id,
           row.codigo,
           row.descripcion,
-          row.unidad,
-          row.tipo,
-          row.unit_price,
+          row.unidad || 'UND',
+          row.tipo || 'ACTIVO',
+          unitPrice,
+          row.unit_price_min != null ? row.unit_price_min : null,
+          unitPriceIntl,
+          dual,
+          kitMode,
+          row.intl_price_adjust_pct != null ? row.intl_price_adjust_pct : null,
           row.active !== false,
-          row.sort_order,
+          row.released !== false,
+          row.telemetry_eligible === true,
+          row.sort_order != null ? row.sort_order : 0,
           uid(row.created_by),
           row.created_at || new Date(),
           row.updated_at || new Date(),
         ]
       );
       stats.catalogItems++;
+    }
+
+    // Dependencias BOM (después de ítems). En merge: upsert por (parent, child).
+    const depRows = m.catalogItemDependencies || m.catalog_item_dependencies || [];
+    if (depRows.length) {
+      const parentIds = [...new Set(depRows.map((d) => d.parent_item_id || d.parentItemId).filter(Boolean))];
+      if (mode === 'merge' && parentIds.length) {
+        await client.query(
+          `DELETE FROM catalog_item_dependencies WHERE parent_item_id = ANY($1::uuid[])`,
+          [parentIds]
+        );
+      }
+      for (const row of depRows) {
+        const parentId = row.parent_item_id || row.parentItemId;
+        const childId = row.child_item_id || row.childItemId;
+        if (!parentId || !childId || parentId === childId) continue;
+        const role =
+          String(row.dep_role || row.role || 'OPTION').toUpperCase() === 'FIXED' ? 'FIXED' : 'OPTION';
+        try {
+          await client.query(
+            `INSERT INTO catalog_item_dependencies (
+               id, parent_item_id, child_item_id, qty, sort_order,
+               dep_role, option_group_key, option_group_label, option_group_sort, is_default, created_at
+             )
+             VALUES (
+               COALESCE($1::uuid, uuid_generate_v4()), $2, $3, $4, $5,
+               $6, $7, $8, $9, $10, $11
+             )
+             ON CONFLICT (parent_item_id, child_item_id) DO UPDATE SET
+               qty = EXCLUDED.qty,
+               sort_order = EXCLUDED.sort_order,
+               dep_role = EXCLUDED.dep_role,
+               option_group_key = EXCLUDED.option_group_key,
+               option_group_label = EXCLUDED.option_group_label,
+               option_group_sort = EXCLUDED.option_group_sort,
+               is_default = EXCLUDED.is_default`,
+            [
+              row.id || null,
+              parentId,
+              childId,
+              row.qty != null ? row.qty : 1,
+              row.sort_order != null ? row.sort_order : 0,
+              role,
+              row.option_group_key || row.optionGroupKey || null,
+              row.option_group_label || row.optionGroupLabel || null,
+              row.option_group_sort != null
+                ? row.option_group_sort
+                : row.optionGroupSort != null
+                  ? row.optionGroupSort
+                  : 0,
+              row.is_default === true || row.isDefault === true,
+              row.created_at || new Date(),
+            ]
+          );
+          stats.catalogItemDependencies++;
+        } catch (depErr) {
+          // Ítem padre/hijo inexistente en este lote: omitir
+          if (depErr.code !== '23503') throw depErr;
+        }
+      }
     }
 
     for (const row of m.projects || []) {

@@ -249,6 +249,9 @@ async function seed() {
     }
     }
 
+    // Demo PC Alienware: NO se carga aquí. El SUPERUSER la activa en
+    // Superusuario → Modo demo (POST /api/superuser/demo-pc/activate).
+
     await client.query('COMMIT');
     console.log('\n✅ Seed completado exitosamente!');
     console.log('─────────────────────────────────────');
@@ -256,6 +259,7 @@ async function seed() {
     console.log('  Admin:      admin@zgroup.pe');
     console.log('  Comercial:  comercial@zgroup.pe');
     console.log('  Password:   ZGroup2025!');
+    console.log('  Demo PC:    activar en Superusuario → Modo demo');
     console.log('─────────────────────────────────────\n');
 
   } catch (err) {

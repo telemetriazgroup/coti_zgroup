@@ -9,6 +9,11 @@ function mapDepRow(row, child = null) {
     childItemId: row.child_item_id,
     qty: row.qty != null ? Number(row.qty) : 1,
     sortOrder: row.sort_order,
+    role: row.dep_role || 'OPTION',
+    optionGroupKey: row.option_group_key || null,
+    optionGroupLabel: row.option_group_label || null,
+    optionGroupSort: row.option_group_sort != null ? Number(row.option_group_sort) : 0,
+    isDefault: row.is_default === true,
     child: child
       ? {
           id: child.id,
@@ -17,8 +22,13 @@ function mapDepRow(row, child = null) {
           unidad: child.unidad,
           tipo: child.tipo,
           unitPrice: child.unit_price != null ? Number(child.unit_price) : 0,
+          unitPriceMin: child.unit_price_min != null ? Number(child.unit_price_min) : null,
+          unitPriceIntl: child.unit_price_intl != null ? Number(child.unit_price_intl) : null,
+          hasDualPrice: child.has_dual_price === true,
           active: child.active !== false,
           categoryId: child.category_id,
+          isKit: child.is_kit_category === true,
+          kitConfigMode: child.kit_config_mode || 'LEGACY',
         }
       : undefined,
   };
@@ -27,13 +37,24 @@ function mapDepRow(row, child = null) {
 async function fetchDirectDependencies(parentItemId, client = null) {
   const q = client ? client.query.bind(client) : pool.query.bind(pool);
   const { rows } = await q(
-    `SELECT d.*, c.id AS c_id, c.codigo AS c_codigo, c.descripcion AS c_descripcion,
+    `SELECT d.*,
+            c.id AS c_id, c.codigo AS c_codigo, c.descripcion AS c_descripcion,
             c.unidad AS c_unidad, c.tipo AS c_tipo, c.unit_price AS c_unit_price,
-            c.active AS c_active, c.category_id AS c_category_id
+            c.unit_price_min AS c_unit_price_min,
+            c.unit_price_intl AS c_unit_price_intl,
+            c.has_dual_price AS c_has_dual_price,
+            c.active AS c_active, c.category_id AS c_category_id,
+            c.kit_config_mode AS c_kit_config_mode,
+            cat.is_kit_category AS c_is_kit_category
      FROM catalog_item_dependencies d
      INNER JOIN catalog_items c ON c.id = d.child_item_id
+     INNER JOIN catalog_categories cat ON cat.id = c.category_id
      WHERE d.parent_item_id = $1
-     ORDER BY d.sort_order ASC, c.codigo ASC`,
+     ORDER BY
+       CASE WHEN d.dep_role = 'FIXED' THEN 0 ELSE 1 END,
+       d.option_group_sort ASC,
+       d.sort_order ASC,
+       c.codigo ASC`,
     [parentItemId]
   );
   return rows.map((r) =>
@@ -44,8 +65,13 @@ async function fetchDirectDependencies(parentItemId, client = null) {
       unidad: r.c_unidad,
       tipo: r.c_tipo,
       unit_price: r.c_unit_price,
+      unit_price_min: r.c_unit_price_min,
+      unit_price_intl: r.c_unit_price_intl,
+      has_dual_price: r.c_has_dual_price,
       active: r.c_active,
       category_id: r.c_category_id,
+      kit_config_mode: r.c_kit_config_mode,
+      is_kit_category: r.c_is_kit_category,
     })
   );
 }
@@ -69,15 +95,49 @@ async function wouldCreateCycle(parentItemId, childItemId, client = null) {
   return false;
 }
 
-async function validateDependencies(parentItemId, deps, client = null) {
+function normalizeDepRole(raw) {
+  const r = String(raw || 'OPTION').toUpperCase();
+  return r === 'FIXED' ? 'FIXED' : 'OPTION';
+}
+
+async function validateDependencies(parentItemId, deps, client = null, { kitConfigMode = 'LEGACY' } = {}) {
   const q = client ? client.query.bind(client) : pool.query.bind(pool);
   const seen = new Set();
   const normalized = [];
+  const mode = String(kitConfigMode || 'LEGACY').toUpperCase() === 'BUILDER' ? 'BUILDER' : 'LEGACY';
 
   for (let i = 0; i < deps.length; i++) {
     const d = deps[i];
     const childItemId = d.childItemId || d.child_item_id;
     const qty = Number(d.qty);
+    const role = mode === 'BUILDER' ? normalizeDepRole(d.role || d.depRole || d.dep_role) : 'OPTION';
+    let optionGroupKey = d.optionGroupKey || d.option_group_key || null;
+    let optionGroupLabel = d.optionGroupLabel || d.option_group_label || null;
+    let optionGroupSort =
+      d.optionGroupSort != null
+        ? Number(d.optionGroupSort)
+        : d.option_group_sort != null
+          ? Number(d.option_group_sort)
+          : 0;
+    const isDefault = d.isDefault === true || d.is_default === true;
+
+    if (mode === 'LEGACY' || role === 'FIXED') {
+      optionGroupKey = null;
+      optionGroupLabel = null;
+      optionGroupSort = 0;
+    } else if (mode === 'BUILDER' && role === 'OPTION') {
+      if (!optionGroupKey || !String(optionGroupKey).trim()) {
+        return {
+          ok: false,
+          code: 'KIT_BUILDER_GROUP_REQUIRED',
+          message: 'Cada opción del modo configuración debe pertenecer a un grupo',
+        };
+      }
+      optionGroupKey = String(optionGroupKey).trim().slice(0, 64);
+      if (optionGroupLabel) optionGroupLabel = String(optionGroupLabel).trim().slice(0, 300);
+      if (!Number.isFinite(optionGroupSort)) optionGroupSort = 0;
+    }
+
     if (!childItemId) {
       return { ok: false, code: 'INVALID_DEP', message: 'Dependencia sin ítem hijo' };
     }
@@ -101,14 +161,57 @@ async function validateDependencies(parentItemId, deps, client = null) {
     if (await wouldCreateCycle(parentItemId, childItemId, client)) {
       return { ok: false, code: 'CYCLE', message: 'La dependencia crearía un ciclo en el catálogo' };
     }
-    normalized.push({ childItemId, qty, sortOrder: i });
+    normalized.push({
+      childItemId,
+      qty,
+      sortOrder: i,
+      role,
+      optionGroupKey,
+      optionGroupLabel,
+      optionGroupSort,
+      isDefault: mode === 'BUILDER' && role === 'OPTION' ? isDefault : false,
+    });
   }
+
+  if (mode === 'BUILDER' && normalized.length) {
+    const options = normalized.filter((d) => d.role === 'OPTION');
+    const byGroup = new Map();
+    for (const d of options) {
+      if (!byGroup.has(d.optionGroupKey)) byGroup.set(d.optionGroupKey, []);
+      byGroup.get(d.optionGroupKey).push(d);
+    }
+    for (const [, list] of byGroup) {
+      const defaults = list.filter((d) => d.isDefault);
+      if (defaults.length > 1) {
+        let kept = false;
+        for (const d of list) {
+          if (d.isDefault && !kept) {
+            kept = true;
+          } else {
+            d.isDefault = false;
+          }
+        }
+      }
+    }
+  }
+
   return { ok: true, deps: normalized };
 }
 
-async function setItemDependencies(parentItemId, deps, client = null) {
+async function setItemDependencies(parentItemId, deps, client = null, opts = {}) {
   const q = client ? client.query.bind(client) : pool.query.bind(pool);
-  const v = await validateDependencies(parentItemId, deps, client);
+  let kitConfigMode = opts.kitConfigMode;
+  if (!kitConfigMode) {
+    const { rows } = await q(
+      `SELECT i.kit_config_mode, c.is_kit_category
+       FROM catalog_items i
+       INNER JOIN catalog_categories c ON c.id = i.category_id
+       WHERE i.id = $1`,
+      [parentItemId]
+    );
+    kitConfigMode = rows[0]?.is_kit_category ? rows[0].kit_config_mode || 'LEGACY' : 'LEGACY';
+  }
+  const v = await validateDependencies(parentItemId, deps, client, { kitConfigMode });
   if (!v.ok) {
     const err = new Error(v.message);
     err.code = v.code;
@@ -117,9 +220,21 @@ async function setItemDependencies(parentItemId, deps, client = null) {
   await q(`DELETE FROM catalog_item_dependencies WHERE parent_item_id = $1`, [parentItemId]);
   for (const d of v.deps) {
     await q(
-      `INSERT INTO catalog_item_dependencies (parent_item_id, child_item_id, qty, sort_order)
-       VALUES ($1, $2, $3, $4)`,
-      [parentItemId, d.childItemId, d.qty, d.sortOrder]
+      `INSERT INTO catalog_item_dependencies
+        (parent_item_id, child_item_id, qty, sort_order, dep_role,
+         option_group_key, option_group_label, option_group_sort, is_default)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [
+        parentItemId,
+        d.childItemId,
+        d.qty,
+        d.sortOrder,
+        d.role,
+        d.optionGroupKey,
+        d.optionGroupLabel,
+        d.optionGroupSort,
+        d.isDefault,
+      ]
     );
   }
   return v.deps.length;
@@ -172,6 +287,7 @@ async function resolveDependencyBundle(rootItemId, rootQty = 1, client = null) {
       qtyPerMain: perMain,
       isMain: false,
       included: false,
+      isNestedKit: child.isKit === true,
     });
   }
 

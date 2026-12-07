@@ -11,6 +11,7 @@
     "build": "vite build",
     "build:madurador": "vite build --base /madurador/",
     "seed": "node server/db/seed.js",
+    "seed:demo-pc": "node server/db/seed-demo-alienware.js",
     "odoo:probe": "node server/scripts/odoo-probe.js",
     "odoo:probe:stage1": "node server/scripts/odoo-probe.js --stage1",
     "odoo:sync": "node server/scripts/odoo-sync.js",

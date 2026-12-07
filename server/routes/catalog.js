@@ -43,9 +43,22 @@ const {
 const {
   isKitCategory,
   recalcKitItemPrice,
+  recalcParentKitPrices,
   assertKitDependencies,
   resolveKitTemplate,
 } = require('../lib/catalogKit');
+const { applyKitRegularize } = require('../lib/catalogKitRegularize');
+const { formatKitPriceRange } = require('../../shared/kitPriceRange.cjs');
+const {
+  resolveDualPriceFields,
+  previewMassIntlAdjust,
+  applyMassIntlAdjust,
+  listIntlPriceGroups,
+  getIntlPriceGroup,
+  createIntlPriceGroup,
+  updateIntlPriceGroup,
+  deleteIntlPriceGroup,
+} = require('../lib/intlPriceAdjust');
 const {
   sanitizeCatalogData,
   loadUserFlags,
@@ -96,6 +109,14 @@ function mapCategory(row) {
 }
 
 function mapItem(row) {
+  const isKit = row.is_kit_category === true;
+  const unitPrice = row.unit_price != null ? Number(row.unit_price) : 0;
+  const unitPriceMin =
+    row.unit_price_min != null ? Number(row.unit_price_min) : isKit ? unitPrice : null;
+  const kitConfigMode =
+    String(row.kit_config_mode || 'LEGACY').toUpperCase() === 'BUILDER' ? 'BUILDER' : 'LEGACY';
+  const priceDisplay =
+    isKit && unitPriceMin != null && unitPriceMin !== unitPrice ? 'RANGE' : isKit ? 'SINGLE' : null;
   return {
     id: row.id,
     categoryId: row.category_id,
@@ -104,15 +125,25 @@ function mapItem(row) {
     descripcion: row.descripcion,
     unidad: row.unidad,
     tipo: row.tipo,
-    unitPrice: row.unit_price != null ? Number(row.unit_price) : 0,
+    unitPrice,
+    unitPriceMin: isKit ? unitPriceMin : null,
+    unitPriceMax: isKit ? unitPrice : null,
+    priceDisplay,
+    priceLabel:
+      isKit && priceDisplay === 'RANGE'
+        ? formatKitPriceRange(unitPriceMin, unitPrice)
+        : null,
     unitPriceIntl: row.unit_price_intl != null ? Number(row.unit_price_intl) : null,
     hasDualPrice: row.has_dual_price === true,
+    intlPriceAdjustPct:
+      row.intl_price_adjust_pct != null ? Number(row.intl_price_adjust_pct) : null,
+    kitConfigMode: isKit ? kitConfigMode : null,
     released: row.released !== false,
     active: normalizeBool(row.active, true),
     sortOrder: row.sort_order,
     dependencyCount: row.dependency_count != null ? Number(row.dependency_count) : 0,
     hasDependencies: row.dependency_count != null ? Number(row.dependency_count) > 0 : false,
-    isKit: row.is_kit_category === true,
+    isKit,
     isTelemetry: row.is_telemetry_category === true,
     telemetryEligible: row.telemetry_eligible === true,
     createdBy: row.created_by,
@@ -158,7 +189,7 @@ router.get('/export', async (req, res) => {
   try {
     const includeInactive = req.query.includeInactive === 'true' && canViewInactiveCatalog(req.user);
     const data = await fetchCatalogFromDb(includeInactive);
-    const buf = buildCatalogXlsx(data);
+    const buf = await buildCatalogXlsx(data);
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', 'attachment; filename="zgroup-catalogo.xlsx"');
     return res.send(buf);
@@ -177,20 +208,28 @@ router.post('/import/preview', requireRole(...CATALOG_WRITE_ROLES), upload.singl
         error: { code: 'NO_FILE', message: 'Adjunte un archivo .xlsx' },
       });
     }
-    const { rows: parsed, parseError } = parseImportBuffer(req.file.buffer);
+    const { rows: parsed, deps, parseError } = parseImportBuffer(req.file.buffer);
     if (parseError) {
       return res.status(400).json({ success: false, error: { code: 'PARSE_ERROR', message: parseError } });
     }
-    if (parsed.length === 0) {
+    if (parsed.length === 0 && !(deps || []).length) {
       return res.status(400).json({
         success: false,
         error: { code: 'EMPTY', message: 'No hay filas de datos (solo encabezados).' },
       });
     }
-    const { rows, canApply } = await validateImportRows(parsed);
+    const { rows, canApply } = parsed.length
+      ? await validateImportRows(parsed)
+      : { rows: [], canApply: true };
     return res.json({
       success: true,
-      data: { rows, canApply, total: rows.length },
+      data: {
+        rows,
+        canApply: parsed.length ? canApply : true,
+        total: rows.length,
+        deps: deps || [],
+        depsCount: (deps || []).length,
+      },
     });
   } catch (err) {
     console.error('[CATALOG] import preview:', err);
@@ -202,35 +241,44 @@ router.post('/import/preview', requireRole(...CATALOG_WRITE_ROLES), upload.singl
 router.post('/import/apply', requireRole(...CATALOG_WRITE_ROLES), async (req, res) => {
   try {
     const incoming = req.body?.rows;
-    if (!Array.isArray(incoming) || incoming.length === 0) {
+    const deps = Array.isArray(req.body?.deps) ? req.body.deps : [];
+    if ((!Array.isArray(incoming) || incoming.length === 0) && deps.length === 0) {
       return res.status(400).json({
         success: false,
-        error: { code: 'VALIDATION_ERROR', message: 'Envíe rows[] con la previsualización validada' },
+        error: { code: 'VALIDATION_ERROR', message: 'Envíe rows[] y/o deps[] con la previsualización validada' },
       });
     }
-    const reparsed = incoming.map((r) => ({
-      rowIndex: r.rowIndex,
-      categoria: r.categoria,
-      codigo: r.codigo,
-      descripcion: r.descripcion,
-      unidad: r.unidad,
-      tipoRaw: r.tipo,
-      precioRaw: r.precio,
-    }));
-    const { rows, canApply } = await validateImportRows(reparsed);
-    if (!canApply) {
-      return res.status(400).json({
-        success: false,
-        error: {
-          code: 'IMPORT_INVALID',
-          message: 'La validación falló. Vuelva a previsualizar el archivo.',
-          data: { rows },
-        },
-      });
+    let rows = [];
+    if (Array.isArray(incoming) && incoming.length) {
+      const reparsed = incoming.map((r) => ({
+        rowIndex: r.rowIndex,
+        categoria: r.categoria,
+        prefijo: r.prefijo || '',
+        codigo: r.codigo,
+        descripcion: r.descripcion,
+        unidad: r.unidad,
+        tipoRaw: r.tipo,
+        precioRaw: r.precio != null ? r.precio : r.precioRaw,
+        precioIntlRaw: r.unitPriceIntl != null ? r.unitPriceIntl : r.precioIntlRaw,
+        dualRaw: r.hasDualPrice === true ? 'SI' : r.dualRaw || '',
+        ajusteRaw: r.intlPriceAdjustPct != null ? r.intlPriceAdjustPct : r.ajusteRaw,
+      }));
+      const validated = await validateImportRows(reparsed);
+      if (!validated.canApply) {
+        return res.status(400).json({
+          success: false,
+          error: {
+            code: 'IMPORT_INVALID',
+            message: 'La validación falló. Vuelva a previsualizar el archivo.',
+            data: { rows: validated.rows },
+          },
+        });
+      }
+      rows = validated.rows;
     }
-    const { inserted } = await applyImportRows(rows, req.user.id);
+    const result = await applyImportRows(rows, req.user.id, deps);
     await invalidateCatalogCache();
-    return res.json({ success: true, data: { inserted } });
+    return res.json({ success: true, data: result });
   } catch (err) {
     if (err.code === '23505') {
       return res.status(409).json({
@@ -801,6 +849,8 @@ const itemBody = [
   body('active').optional().isBoolean(),
   body('released').optional().isBoolean(),
   body('telemetryEligible').optional().isBoolean(),
+  body('kitConfigMode').optional().isIn(['LEGACY', 'BUILDER']),
+  body('intlPriceAdjustPct').optional({ nullable: true }).isFloat({ min: -100, max: 1000 }),
 ];
 
 // ─── POST /api/catalog/items — ADMIN ───────────────────────────
@@ -854,13 +904,21 @@ router.post('/items', requireRole(...CATALOG_WRITE_ROLES), itemBody, async (req,
     const isKitCat = cat.is_kit_category === true;
     const telemetryEligible = cat.is_telemetry_category === true ? false : req.body.telemetryEligible === true;
     const priceToInsert = isKitCat ? 0 : unitPrice;
-    const dual = hasDualPrice === true && !isKitCat;
-    const intlPrice = dual && unitPriceIntl != null ? unitPriceIntl : priceToInsert;
+    const dualFields = resolveDualPriceFields({
+      isKit: isKitCat,
+      unitPrice: priceToInsert,
+      hasDualPrice,
+      unitPriceIntl,
+      intlPriceAdjustPct: req.body.intlPriceAdjustPct,
+    });
+    const kitConfigMode =
+      isKitCat && String(req.body.kitConfigMode || '').toUpperCase() === 'BUILDER' ? 'BUILDER' : 'LEGACY';
 
     const { rows } = await pool.query(
       `INSERT INTO catalog_items
-        (category_id, codigo, descripcion, unidad, tipo, unit_price, unit_price_intl, has_dual_price, sort_order, active, released, telemetry_eligible, created_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10, true), $11, $12, $13)
+        (category_id, codigo, descripcion, unidad, tipo, unit_price, unit_price_intl, has_dual_price,
+         intl_price_adjust_pct, kit_config_mode, sort_order, active, released, telemetry_eligible, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, COALESCE($12, true), $13, $14, $15)
        RETURNING *`,
       [
         categoryId,
@@ -869,8 +927,10 @@ router.post('/items', requireRole(...CATALOG_WRITE_ROLES), itemBody, async (req,
         unidad || 'UND',
         tipo,
         priceToInsert,
-        intlPrice,
-        dual,
+        dualFields.unitPriceIntl,
+        dualFields.hasDualPrice,
+        dualFields.intlPriceAdjustPct,
+        kitConfigMode,
         so,
         active,
         releasedFlag,
@@ -881,7 +941,7 @@ router.post('/items', requireRole(...CATALOG_WRITE_ROLES), itemBody, async (req,
     await logItemCreate(rows[0], req.user.id, 'DIRECT', null);
     if (Array.isArray(req.body.dependencies)) {
       try {
-        await setItemDependencies(rows[0].id, req.body.dependencies);
+        await setItemDependencies(rows[0].id, req.body.dependencies, null, { kitConfigMode });
       } catch (depErr) {
         await pool.query(`UPDATE catalog_items SET active = false WHERE id = $1`, [rows[0].id]);
         return res.status(400).json({
@@ -945,6 +1005,8 @@ router.put('/items/:id', requireRole(...CATALOG_WRITE_ROLES), [param('id').isUUI
     active,
     released,
     telemetryEligible,
+    kitConfigMode,
+    intlPriceAdjustPct,
   } = req.body;
 
   if (tipo !== undefined && !['ACTIVO', 'CONSUMIBLE'].includes(tipo)) {
@@ -1008,21 +1070,30 @@ router.put('/items/:id', requireRole(...CATALOG_WRITE_ROLES), [param('id').isUUI
       fields.push(`tipo = $${i++}`);
       vals.push(tipo);
     }
-    if (unitPrice !== undefined && !isKitItemCat) {
-      fields.push(`unit_price = $${i++}`);
-      vals.push(unitPrice);
-    }
-    if (hasDualPrice !== undefined && !isKitItemCat) {
+    if (!isKitItemCat && (unitPrice !== undefined || hasDualPrice !== undefined || unitPriceIntl !== undefined || intlPriceAdjustPct !== undefined)) {
+      const nextNational = unitPrice !== undefined ? unitPrice : Number(cur[0].unit_price);
+      const dualFields = resolveDualPriceFields({
+        isKit: false,
+        unitPrice: nextNational,
+        hasDualPrice: hasDualPrice !== undefined ? hasDualPrice : cur[0].has_dual_price,
+        unitPriceIntl: unitPriceIntl !== undefined ? unitPriceIntl : cur[0].unit_price_intl,
+        intlPriceAdjustPct:
+          intlPriceAdjustPct !== undefined ? intlPriceAdjustPct : cur[0].intl_price_adjust_pct,
+      });
+      if (unitPrice !== undefined) {
+        fields.push(`unit_price = $${i++}`);
+        vals.push(unitPrice);
+      }
       fields.push(`has_dual_price = $${i++}`);
-      vals.push(!!hasDualPrice);
+      vals.push(dualFields.hasDualPrice);
+      fields.push(`unit_price_intl = $${i++}`);
+      vals.push(dualFields.unitPriceIntl);
+      fields.push(`intl_price_adjust_pct = $${i++}`);
+      vals.push(dualFields.intlPriceAdjustPct);
     }
     if (telemetryEligible !== undefined || isTelemetryItemCat) {
       fields.push(`telemetry_eligible = $${i++}`);
       vals.push(isTelemetryItemCat ? false : telemetryEligible === true);
-    }
-    if (unitPriceIntl !== undefined && !isKitItemCat) {
-      fields.push(`unit_price_intl = $${i++}`);
-      vals.push(unitPriceIntl);
     }
     if (sortOrder !== undefined) {
       fields.push(`sort_order = $${i++}`);
@@ -1035,6 +1106,14 @@ router.put('/items/:id', requireRole(...CATALOG_WRITE_ROLES), [param('id').isUUI
     if (released !== undefined) {
       fields.push(`released = $${i++}`);
       vals.push(!!released);
+    }
+    if (kitConfigMode !== undefined && isKitItemCat) {
+      const mode = String(kitConfigMode).toUpperCase() === 'BUILDER' ? 'BUILDER' : 'LEGACY';
+      fields.push(`kit_config_mode = $${i++}`);
+      vals.push(mode);
+    } else if (!isKitItemCat && (categoryId !== undefined || kitConfigMode !== undefined)) {
+      fields.push(`kit_config_mode = $${i++}`);
+      vals.push('LEGACY');
     }
 
     if (fields.length === 0 && req.body.dependencies === undefined) {
@@ -1096,9 +1175,18 @@ router.put('/items/:id', requireRole(...CATALOG_WRITE_ROLES), [param('id').isUUI
       }
     }
 
+    let kitWarning = null;
     if (req.body.dependencies !== undefined) {
+      const modeForDeps =
+        kitConfigMode !== undefined
+          ? String(kitConfigMode).toUpperCase() === 'BUILDER'
+            ? 'BUILDER'
+            : 'LEGACY'
+          : undefined;
       try {
-        await setItemDependencies(req.params.id, req.body.dependencies);
+        await setItemDependencies(req.params.id, req.body.dependencies, null, {
+          kitConfigMode: modeForDeps || (isKitItemCat ? undefined : 'LEGACY'),
+        });
       } catch (depErr) {
         return res.status(400).json({
           success: false,
@@ -1109,6 +1197,7 @@ router.put('/items/:id', requireRole(...CATALOG_WRITE_ROLES), [param('id').isUUI
       if (!kitCheck.ok) {
         return res.status(400).json({ success: false, error: { code: kitCheck.code, message: kitCheck.message } });
       }
+      kitWarning = kitCheck.warning || null;
       if (await isKitCategory((await pool.query(`SELECT category_id FROM catalog_items WHERE id = $1`, [req.params.id])).rows[0]?.category_id)) {
         await recalcKitItemPrice(req.params.id);
         const { rows: refreshed } = await pool.query(`SELECT * FROM catalog_items WHERE id = $1`, [req.params.id]);
@@ -1120,6 +1209,13 @@ router.put('/items/:id', requireRole(...CATALOG_WRITE_ROLES), [param('id').isUUI
       updatedRow = refreshed[0];
     }
 
+    // Cascada: si cambió precio de un hijo, actualizar padres KIT
+    if (!isKitItemCat && (unitPrice !== undefined || unitPriceIntl !== undefined || hasDualPrice !== undefined)) {
+      await recalcParentKitPrices(req.params.id);
+    } else if (isKitItemCat) {
+      await recalcParentKitPrices(req.params.id);
+    }
+
     await invalidateCatalogCache();
     const { rows: outItem } = await pool.query(
       `SELECT i.*, c.nombre AS category_nombre, c.is_kit_category, c.is_telemetry_category,
@@ -1127,7 +1223,11 @@ router.put('/items/:id', requireRole(...CATALOG_WRITE_ROLES), [param('id').isUUI
        FROM catalog_items i JOIN catalog_categories c ON c.id = i.category_id WHERE i.id = $1`,
       [req.params.id]
     );
-    return res.json({ success: true, data: mapItem(outItem[0] || updatedRow) });
+    return res.json({
+      success: true,
+      data: mapItem(outItem[0] || updatedRow),
+      ...(kitWarning ? { warning: kitWarning } : {}),
+    });
   } catch (err) {
     if (err.code === '23505') {
       return res.status(409).json({
@@ -1155,6 +1255,63 @@ router.get('/items/:id/dependencies', requireRole(...CATALOG_WRITE_ROLES), [para
   }
 });
 
+// ─── POST /api/catalog/items/:id/regularize — LEGACY → BUILDER con historial ─
+router.post(
+  '/items/:id/regularize',
+  requireRole(...CATALOG_WRITE_ROLES),
+  [param('id').isUUID(), body('dependencies').isArray({ min: 1 })],
+  async (req, res) => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: 'dependencies[] requerido' },
+      });
+    }
+    try {
+      const result = await applyKitRegularize({
+        itemId: req.params.id,
+        dependencies: req.body.dependencies,
+        excluded: req.body.excluded || [],
+        actorId: req.user.id,
+        notes: req.body.notes || null,
+      });
+      return res.json({
+        success: true,
+        data: {
+          logId: result.logId,
+          migratedAt: result.migratedAt,
+          excludedCount: result.excludedCount,
+          item: mapItem(result.item),
+        },
+        ...(result.warning ? { warning: result.warning } : {}),
+      });
+    } catch (err) {
+      const code = err.code || 'SERVER_ERROR';
+      const status =
+        code === 'NOT_FOUND' || code === 'ITEM_GONE'
+          ? 404
+          : code === 'ALREADY_BUILDER' ||
+              code === 'NOT_KIT' ||
+              code === 'INCOMPLETE' ||
+              code === 'EMPTY_BOM' ||
+              code === 'OVERLAP' ||
+              code === 'UNKNOWN_CHILD' ||
+              code === 'INVALID_DEPS' ||
+              code === 'INVALID_KIT' ||
+              code === 'KIT_BUILDER_EMPTY' ||
+              code === 'KIT_OPTION_NO_GROUP'
+            ? 400
+            : 500;
+      if (status === 500) console.error('[CATALOG] regularize:', err);
+      return res.status(status).json({
+        success: false,
+        error: { code: typeof code === 'string' ? code : 'SERVER_ERROR', message: err.message || 'Error al regularizar' },
+      });
+    }
+  }
+);
+
 // ─── GET /api/catalog/items/:id/kit-template — presupuesto (productos finales)
 router.get('/items/:id/kit-template', requireAuth, [param('id').isUUID()], async (req, res) => {
   try {
@@ -1166,15 +1323,34 @@ router.get('/items/:id/kit-template', requireAuth, [param('id').isUUID()], async
       }
     }
     const qty = req.query.qty != null ? Number(req.query.qty) : 1;
-    const template = await resolveKitTemplate(req.params.id, qty);
+    const projectId = req.query.projectId;
+    let market = 'NACIONAL';
+    if (projectId && uuidValidate(projectId)) {
+      market = await getProjectQuotationMarket(projectId);
+    }
+    const template = await resolveKitTemplate(req.params.id, qty, null, {
+      market,
+      expandNestedDefaults: req.query.expandNested !== '0',
+    });
     if (!template) {
       return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Ítem no encontrado' } });
     }
+    // Precios ya aplicados por mercado en resolveKitTemplate; re-aplicar por si hay overrides
     const lines = await applyProjectMarketToLines(req, template.lines || []);
-    const templatePrice = Math.round(lines.reduce((s, l) => s + Number(l.qty) * Number(l.unitPrice), 0) * 100) / 100;
+    const templatePrice =
+      Math.round(
+        lines
+          .filter((l) => l.included !== false)
+          .reduce((s, l) => s + Number(l.qty) * Number(l.unitPrice), 0) * 100
+      ) / 100;
     return res.json({
       success: true,
-      data: sanitizeKitTemplate(userFlags, { ...template, lines, templatePrice }),
+      data: sanitizeKitTemplate(userFlags, {
+        ...template,
+        lines,
+        templatePrice,
+        quotationMarket: market,
+      }),
     });
   } catch (err) {
     if (err.code === 'NOT_KIT_ITEM') {
@@ -1248,7 +1424,11 @@ router.put(
       }
       await invalidateCatalogCache();
       const deps = await fetchDirectDependencies(req.params.id);
-      return res.json({ success: true, data: { count, dependencies: deps } });
+      return res.json({
+        success: true,
+        data: { count, dependencies: deps },
+        ...(kitCheck.warning ? { warning: kitCheck.warning } : {}),
+      });
     } catch (err) {
       if (err.code) {
         return res.status(400).json({ success: false, error: { code: err.code, message: err.message } });
@@ -1381,6 +1561,128 @@ router.post(
     }
   }
 );
+
+// ─── Ajuste masivo precio internacional — ADMIN / SUPERUSER ─────
+router.get('/intl-price-adjust/preview', requireRole(...CATALOG_WRITE_ROLES), async (req, res) => {
+  try {
+    const data = await previewMassIntlAdjust({
+      pct: req.query.pct,
+      categoryId: req.query.categoryId || null,
+      groupId: req.query.groupId || null,
+      onlyActive: req.query.onlyActive !== 'false',
+      onlyWithDual: req.query.onlyWithDual === 'true',
+      enableDual: req.query.enableDual !== 'false',
+    });
+    return res.json({ success: true, data });
+  } catch (err) {
+    if (err.code === 'INVALID_PCT' || err.code === 'NOT_FOUND') {
+      return res.status(400).json({ success: false, error: { code: err.code, message: err.message } });
+    }
+    console.error('[CATALOG] intl preview:', err);
+    return res.status(500).json({ success: false, error: { code: 'SERVER_ERROR', message: 'Error interno' } });
+  }
+});
+
+router.post('/intl-price-adjust/apply', requireRole(...CATALOG_WRITE_ROLES), async (req, res) => {
+  try {
+    const data = await applyMassIntlAdjust({
+      pct: req.body.pct,
+      categoryId: req.body.categoryId || null,
+      groupId: req.body.groupId || null,
+      itemIds: Array.isArray(req.body.itemIds) ? req.body.itemIds : null,
+      onlyActive: req.body.onlyActive !== false,
+      onlyWithDual: req.body.onlyWithDual === true,
+      enableDual: req.body.enableDual !== false,
+      confirm: req.body.confirm === true,
+      syncGroupPct: req.body.syncGroupPct !== false,
+    });
+    await invalidateCatalogCache();
+    return res.json({ success: true, data });
+  } catch (err) {
+    if (err.code === 'INVALID_PCT' || err.code === 'CONFIRM_REQUIRED' || err.code === 'NOT_FOUND') {
+      return res.status(400).json({ success: false, error: { code: err.code, message: err.message } });
+    }
+    console.error('[CATALOG] intl apply:', err);
+    return res.status(500).json({ success: false, error: { code: 'SERVER_ERROR', message: 'Error interno' } });
+  }
+});
+
+router.get('/intl-price-groups', requireRole(...CATALOG_WRITE_ROLES), async (req, res) => {
+  try {
+    const groups = await listIntlPriceGroups();
+    return res.json({ success: true, data: { groups } });
+  } catch (err) {
+    console.error('[CATALOG] intl groups list:', err);
+    return res.status(500).json({ success: false, error: { code: 'SERVER_ERROR', message: 'Error interno' } });
+  }
+});
+
+router.get('/intl-price-groups/:id', requireRole(...CATALOG_WRITE_ROLES), [param('id').isUUID()], async (req, res) => {
+  try {
+    const group = await getIntlPriceGroup(req.params.id);
+    if (!group) {
+      return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Grupo no encontrado' } });
+    }
+    return res.json({ success: true, data: group });
+  } catch (err) {
+    console.error('[CATALOG] intl group get:', err);
+    return res.status(500).json({ success: false, error: { code: 'SERVER_ERROR', message: 'Error interno' } });
+  }
+});
+
+router.post('/intl-price-groups', requireRole(...CATALOG_WRITE_ROLES), async (req, res) => {
+  try {
+    const group = await createIntlPriceGroup({
+      nombre: req.body.nombre,
+      adjustPct: req.body.adjustPct,
+      notes: req.body.notes,
+      itemIds: req.body.itemIds,
+      userId: req.user.id,
+    });
+    return res.status(201).json({ success: true, data: group });
+  } catch (err) {
+    if (['VALIDATION_ERROR', 'INVALID_PCT', 'DUPLICATE_NAME'].includes(err.code)) {
+      return res.status(400).json({ success: false, error: { code: err.code, message: err.message } });
+    }
+    console.error('[CATALOG] intl group create:', err);
+    return res.status(500).json({ success: false, error: { code: 'SERVER_ERROR', message: 'Error interno' } });
+  }
+});
+
+router.put('/intl-price-groups/:id', requireRole(...CATALOG_WRITE_ROLES), [param('id').isUUID()], async (req, res) => {
+  try {
+    const group = await updateIntlPriceGroup(req.params.id, {
+      nombre: req.body.nombre,
+      adjustPct: req.body.adjustPct,
+      notes: req.body.notes,
+      active: req.body.active,
+      itemIds: req.body.itemIds,
+    });
+    return res.json({ success: true, data: group });
+  } catch (err) {
+    if (['VALIDATION_ERROR', 'INVALID_PCT', 'DUPLICATE_NAME', 'NOT_FOUND'].includes(err.code)) {
+      return res.status(err.code === 'NOT_FOUND' ? 404 : 400).json({
+        success: false,
+        error: { code: err.code, message: err.message },
+      });
+    }
+    console.error('[CATALOG] intl group update:', err);
+    return res.status(500).json({ success: false, error: { code: 'SERVER_ERROR', message: 'Error interno' } });
+  }
+});
+
+router.delete('/intl-price-groups/:id', requireRole(...CATALOG_WRITE_ROLES), [param('id').isUUID()], async (req, res) => {
+  try {
+    await deleteIntlPriceGroup(req.params.id);
+    return res.json({ success: true, data: { deleted: true } });
+  } catch (err) {
+    if (err.code === 'NOT_FOUND') {
+      return res.status(404).json({ success: false, error: { code: err.code, message: err.message } });
+    }
+    console.error('[CATALOG] intl group delete:', err);
+    return res.status(500).json({ success: false, error: { code: 'SERVER_ERROR', message: 'Error interno' } });
+  }
+});
 
 // ─── GET /api/catalog/categories/:id/history — ADMIN ────────────
 router.get('/categories/:id/history', requireRole(...CATALOG_WRITE_ROLES), [param('id').isUUID()], async (req, res) => {

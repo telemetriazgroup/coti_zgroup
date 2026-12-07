@@ -4,27 +4,69 @@ import { mergeFinanceParams } from '@shared/finance-engine.js';
 
 const MARKETS = ['NACIONAL', 'INTERNACIONAL'];
 
-const FIELDS = [
-  { key: 'adjType', label: 'M1 tipo de ajuste', type: 'select', options: ['margin', 'discount'] },
-  { key: 'adjPct', label: 'M1 % margen/descuento', type: 'number', step: 0.5 },
-  { key: 'enableCp', label: 'Habilitar corto plazo', type: 'bool' },
-  { key: 'cpPlazo', label: 'CP plazo contrato (meses)', type: 'number' },
-  { key: 'cpVida', label: 'CP vida útil (meses)', type: 'number' },
-  { key: 'cpOp', label: 'CP gtos. op. %', type: 'number', step: 0.5 },
-  { key: 'cpRoa', label: 'CP ROA %', type: 'number', step: 0.5 },
-  { key: 'cpPeMaxPct', label: 'CP máx. recuperación %', type: 'number', step: 1 },
-  { key: 'cpMerma', label: 'CP merma %', type: 'number', step: 0.5 },
-  { key: 'enableLp', label: 'Habilitar largo plazo', type: 'bool' },
-  { key: 'lpN', label: 'LP plazo préstamo (meses)', type: 'number' },
-  { key: 'lpNContrato', label: 'LP plazo contrato (meses)', type: 'number' },
-  { key: 'lpVida', label: 'LP vida útil (meses)', type: 'number' },
-  { key: 'lpTeaBanco', label: 'LP TEA banco %', type: 'number', step: 0.1 },
-  { key: 'lpMargen', label: 'LP margen ZGROUP %', type: 'number', step: 0.5 },
-  { key: 'lpOp', label: 'LP gtos. op. %', type: 'number', step: 0.5 },
-  { key: 'enableEst', label: 'Habilitar estacionalidad', type: 'bool' },
-  { key: 'estOp', label: 'Est. meses operativos', type: 'number' },
-  { key: 'estSb', label: 'Est. meses standby', type: 'number' },
-  { key: 'cmpPeriod', label: 'Gerencia horizonte (meses)', type: 'number' },
+/** Secciones por módulo: campos compactos en grilla, enable como cabecera. */
+const SECTIONS = [
+  {
+    id: 'm1',
+    title: 'M1 · Venta directa',
+    tone: 'cyan',
+    fields: [
+      {
+        key: 'adjType',
+        label: 'Tipo de ajuste',
+        type: 'select',
+        options: [
+          { value: 'margin', label: 'margen' },
+          { value: 'discount', label: 'descuento' },
+        ],
+      },
+      { key: 'adjPct', label: '% margen / descuento', type: 'number', step: 0.5 },
+    ],
+  },
+  {
+    id: 'cp',
+    title: 'M2 · Corto plazo',
+    tone: 'amber',
+    enableKey: 'enableCp',
+    fields: [
+      { key: 'cpPlazo', label: 'Plazo contrato (meses)', type: 'number' },
+      { key: 'cpVida', label: 'Vida útil (meses)', type: 'number' },
+      { key: 'cpOp', label: 'Gtos. op. %', type: 'number', step: 0.5 },
+      { key: 'cpRoa', label: 'ROA %', type: 'number', step: 0.5 },
+      { key: 'cpPeMaxPct', label: 'Máx. recuperación %', type: 'number', step: 1 },
+      { key: 'cpMerma', label: 'Merma %', type: 'number', step: 0.5 },
+    ],
+  },
+  {
+    id: 'lp',
+    title: 'M3 · Largo plazo',
+    tone: 'green',
+    enableKey: 'enableLp',
+    fields: [
+      { key: 'lpN', label: 'Plazo préstamo (meses)', type: 'number' },
+      { key: 'lpNContrato', label: 'Plazo contrato (meses)', type: 'number' },
+      { key: 'lpVida', label: 'Vida útil (meses)', type: 'number' },
+      { key: 'lpTeaBanco', label: 'TEA banco %', type: 'number', step: 0.1 },
+      { key: 'lpMargen', label: 'Margen ZGROUP %', type: 'number', step: 0.5 },
+      { key: 'lpOp', label: 'Gtos. op. %', type: 'number', step: 0.5 },
+    ],
+  },
+  {
+    id: 'est',
+    title: 'M4 · Estacionalidad',
+    tone: 'violet',
+    enableKey: 'enableEst',
+    fields: [
+      { key: 'estOp', label: 'Meses operativos', type: 'number' },
+      { key: 'estSb', label: 'Meses standby', type: 'number' },
+    ],
+  },
+  {
+    id: 'm5',
+    title: 'M5 · Panel gerencial',
+    tone: 'panel',
+    fields: [{ key: 'cmpPeriod', label: 'Horizonte (meses)', type: 'number' }],
+  },
 ];
 
 function normalizeByMarket(raw) {
@@ -35,6 +77,91 @@ function normalizeByMarket(raw) {
     NACIONAL: nacional,
     INTERNACIONAL: internacional,
   };
+}
+
+function FieldControl({ field, value, onChange }) {
+  if (field.type === 'select') {
+    return (
+      <select
+        className="form-input mono"
+        value={value || 'margin'}
+        onChange={(e) => onChange(e.target.value)}
+      >
+        {field.options.map((o) => (
+          <option key={o.value} value={o.value}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+    );
+  }
+  return (
+    <input
+      type="number"
+      step={field.step || 1}
+      className="form-input mono"
+      value={value ?? ''}
+      onChange={(e) => onChange(parseFloat(e.target.value) || 0)}
+    />
+  );
+}
+
+function MarketPanel({ market, values, onChange }) {
+  return (
+    <section className="fin-defaults-market">
+      <header className="fin-defaults-market__hdr">
+        <span className="fin-defaults-market__badge mono">{market === 'NACIONAL' ? 'NAT' : 'INTL'}</span>
+        <h2 className="fin-defaults-market__title">{market}</h2>
+      </header>
+
+      <div className="fin-defaults-sections">
+        {SECTIONS.map((sec) => {
+          const enabled = !sec.enableKey || values?.[sec.enableKey] !== false;
+          return (
+            <div
+              key={sec.id}
+              className={`fin-defaults-sec fin-defaults-sec--${sec.tone}${
+                sec.enableKey && !enabled ? ' fin-defaults-sec--off' : ''
+              }`}
+            >
+              <div className="fin-defaults-sec__hdr">
+                {sec.enableKey ? (
+                  <label className="fin-defaults-sec__enable">
+                    <input
+                      type="checkbox"
+                      checked={enabled}
+                      onChange={(e) => onChange(sec.enableKey, e.target.checked)}
+                    />
+                    <span className="fin-defaults-sec__title">{sec.title}</span>
+                  </label>
+                ) : (
+                  <span className="fin-defaults-sec__title">{sec.title}</span>
+                )}
+              </div>
+              <div className="fin-defaults-sec__body">
+                <div
+                  className={`fin-grid fin-grid--3${
+                    sec.fields.length <= 2 ? ' fin-grid--defaults-2' : ''
+                  }`}
+                >
+                  {sec.fields.map((f) => (
+                    <label key={f.key} className="fin-param">
+                      <span className="fin-param__label">{f.label}</span>
+                      <FieldControl
+                        field={f}
+                        value={values?.[f.key]}
+                        onChange={(v) => onChange(f.key, v)}
+                      />
+                    </label>
+                  ))}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
 }
 
 export function FinanceDefaultsPage() {
@@ -113,55 +240,18 @@ export function FinanceDefaultsPage() {
       {loading ? (
         <p className="muted mono">Cargando…</p>
       ) : (
-        <form className="panel" style={{ padding: 16 }} onSubmit={save}>
-          <div className="stack-form" style={{ gap: 16 }}>
+        <form className="panel fin-defaults" onSubmit={save}>
+          <div className="fin-defaults-markets">
             {MARKETS.map((market) => (
-              <fieldset
+              <MarketPanel
                 key={market}
-                className="stack-form"
-                style={{ gap: 12, border: '1px solid var(--border-dim)', padding: 12, borderRadius: 8 }}
-              >
-                <legend className="fg-lbl" style={{ padding: '0 6px' }}>
-                  {market}
-                </legend>
-                <div className="fin-grid fin-grid--3">
-                  {FIELDS.map((f) => (
-                    <label key={`${market}-${f.key}`} className="fin-param">
-                      <span className="fin-param__label">{f.label}</span>
-                      {f.type === 'bool' ? (
-                        <input
-                          type="checkbox"
-                          checked={form[market]?.[f.key] !== false}
-                          onChange={(e) => setKey(market, f.key, e.target.checked)}
-                        />
-                      ) : f.type === 'select' ? (
-                        <select
-                          className="form-input mono"
-                          value={form[market]?.[f.key] || 'margin'}
-                          onChange={(e) => setKey(market, f.key, e.target.value)}
-                        >
-                          {f.options.map((o) => (
-                            <option key={o} value={o}>
-                              {o}
-                            </option>
-                          ))}
-                        </select>
-                      ) : (
-                        <input
-                          type="number"
-                          step={f.step || 1}
-                          className="form-input mono"
-                          value={form[market]?.[f.key] ?? ''}
-                          onChange={(e) => setKey(market, f.key, parseFloat(e.target.value) || 0)}
-                        />
-                      )}
-                    </label>
-                  ))}
-                </div>
-              </fieldset>
+                market={market}
+                values={form[market]}
+                onChange={(key, value) => setKey(market, key, value)}
+              />
             ))}
           </div>
-          <div style={{ marginTop: 16 }}>
+          <div className="fin-defaults-actions">
             <button type="submit" className="btn btn-primary" disabled={busy}>
               {busy ? 'Guardando…' : 'Guardar predeterminados'}
             </button>
