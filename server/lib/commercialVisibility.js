@@ -21,6 +21,15 @@ function canSeeItemPrices(userRow) {
   return true;
 }
 
+/**
+ * Desglose de precios de componentes en KIT / conjuntos con dependencias:
+ * solo ADMIN y SUPERUSER. Semiadmin/comercial ven el total del conjunto.
+ */
+function canSeeKitBreakdownPrices(userRow) {
+  const role = userRow?.role;
+  return role === 'ADMIN' || role === 'SUPERUSER';
+}
+
 function canSeeUnreleasedCatalog(userRow) {
   const role = userRow?.role;
   return role === 'ADMIN' || role === 'SUPERUSER';
@@ -213,24 +222,40 @@ function sanitizePriceLine(line) {
 }
 
 function sanitizeKitTemplate(userRow, template) {
-  if (canSeeItemPrices(userRow) || !template) return template;
-  return {
-    ...template,
-    templatePrice: null,
-    unitPrice: null,
-    unitPriceMin: null,
-    unitPriceMax: null,
-    priceLabel: null,
-    lines: (template.lines || []).map(sanitizePriceLine),
-  };
+  if (!template) return template;
+  // VIEWER: sin precios de ningún tipo
+  if (!canSeeItemPrices(userRow)) {
+    return {
+      ...template,
+      priceVisibility: 'none',
+      templatePrice: null,
+      unitPrice: null,
+      unitPriceMin: null,
+      unitPriceMax: null,
+      priceLabel: null,
+      lines: (template.lines || []).map(sanitizePriceLine),
+    };
+  }
+  // Semiadmin/comercial: precios internos para totalizar; UI no muestra desglose
+  if (!canSeeKitBreakdownPrices(userRow)) {
+    return { ...template, priceVisibility: 'kit_total_only' };
+  }
+  return { ...template, priceVisibility: 'full' };
 }
 
 function sanitizeDependencyBundle(userRow, bundle) {
-  if (canSeeItemPrices(userRow) || !bundle) return bundle;
-  return {
-    ...bundle,
-    lines: (bundle.lines || []).map(sanitizePriceLine),
-  };
+  if (!bundle) return bundle;
+  if (!canSeeItemPrices(userRow)) {
+    return {
+      ...bundle,
+      priceVisibility: 'none',
+      lines: (bundle.lines || []).map(sanitizePriceLine),
+    };
+  }
+  if (!canSeeKitBreakdownPrices(userRow)) {
+    return { ...bundle, priceVisibility: 'kit_total_only' };
+  }
+  return { ...bundle, priceVisibility: 'full' };
 }
 
 function sanitizeBundleEditPayload(userRow, payload) {
@@ -246,6 +271,7 @@ module.exports = {
   loadUserFlags,
   isCommercialRole,
   canSeeItemPrices,
+  canSeeKitBreakdownPrices,
   canSeeUnreleasedCatalog,
   canSeeFinanceDetail,
   canSeeFinanceSummary,

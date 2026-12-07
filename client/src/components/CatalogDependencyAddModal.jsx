@@ -46,6 +46,11 @@ export function CatalogDependencyAddModal({ open, bundle, onClose, onConfirm, bu
   }
 
   const depLines = lines.filter((l) => !l.isMain);
+  const totalSelected = Math.round(
+    lines
+      .filter((l) => l.isMain || l.included)
+      .reduce((s, l) => s + (Number(l.qty) || 0) * (Number(l.unitPrice) || 0), 0) * 100
+  ) / 100;
 
   function submit(e) {
     e.preventDefault();
@@ -83,7 +88,11 @@ export function CatalogDependencyAddModal({ open, bundle, onClose, onConfirm, bu
             Cancelar
           </button>
           <button type="submit" form="catalog-dep-add-form" className="btn btn-primary" disabled={busy}>
-            {busy ? 'Agregando…' : 'Agregar al presupuesto'}
+            {busy
+              ? 'Agregando…'
+              : Number.isFinite(totalSelected)
+                ? `Agregar al presupuesto (${formatUsd(totalSelected)})`
+                : 'Agregar al presupuesto'}
           </button>
         </>
       }
@@ -91,7 +100,15 @@ export function CatalogDependencyAddModal({ open, bundle, onClose, onConfirm, bu
       <p className="muted mono" style={{ fontSize: 12, marginBottom: 12, lineHeight: 1.45 }}>
         El ítem principal siempre se agrega. Marque las dependencias opcionales que desee incluir (puede elegir
         ninguna, una o varias) y ajuste las cantidades antes de confirmar.
+        {hidePrices
+          ? ' Solo se muestra el precio total (sin desglose por componente).'
+          : ''}
       </p>
+      {hidePrices && Number.isFinite(totalSelected) && (
+        <p className="mono" style={{ fontSize: 13, marginBottom: 10, color: 'var(--cyan)' }}>
+          Total: {formatUsd(totalSelected)}
+        </p>
+      )}
       {pickErr && (
         <div className="banner banner--err mono" style={{ marginBottom: 12 }}>
           {pickErr}

@@ -78,7 +78,8 @@ El catálogo maestro (categorías, precios, importación Excel, activar o desact
 | Capacidad | SUPERUSER | ADMIN | SEMIADMIN | COMERCIAL | VIEWER |
 | --- | --- | --- | --- | --- | --- |
 | Consultar ítems liberados | Sí | Sí | Sí | Sí | La API responde, sin precios unitarios |
-| Ver ítems no liberados | Sí | Sí | No | No | No |
+| Ver ítems no liberados | Sí | Sí | No (salvo PF anidado dentro de un kit liberado al configurar/cambiar) | No (igual: solo anidado en kit liberado) | No |
+| Ver desglose de precios en KIT / conjuntos | Sí | Sí | No (solo total del conjunto) | No (solo total del conjunto) | No |
 | Ver ítems inactivos | Sí | Sí | No | No | No |
 | Crear o editar categorías e ítems | Sí | Sí | No | No | No |
 | Pedir alta o cambio de precio | No hace falta | No hace falta | No | Sí | No |

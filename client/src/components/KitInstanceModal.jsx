@@ -190,20 +190,25 @@ export function KitInstanceModal({
     setNestedBusy(true);
     setPickErr(null);
     try {
+      const rootKitId = template?.rootKitId || template?.catalogItemId || null;
       const raw = await fetchKitTemplate(parentLine.catalogItemId, Number(parentLine.qty) || 1, {
         expandNested: false,
+        rootKitId,
       });
       if (!raw?.lines?.length) {
         setPickErr('El producto final anidado no tiene componentes configurables.');
         return;
       }
-      let nestedTemplate = raw;
+      let nestedTemplate = {
+        ...raw,
+        rootKitId: raw.rootKitId || rootKitId,
+      };
       if (hydrateFromLines) {
         const gKey = nestedGroupKey(parentLine.catalogItemId);
         const leafIds = lines
           .filter((l) => (l.componentGroupKey || '') === gKey && l.included !== false)
           .map((l) => l.catalogItemId);
-        nestedTemplate = hydrateNestedTemplate(raw, leafIds);
+        nestedTemplate = hydrateNestedTemplate(nestedTemplate, leafIds);
       }
       setNestedPick({ parentKey: parentKey || null, parentLine, nestedTemplate });
     } catch (e) {
@@ -421,7 +426,9 @@ export function KitInstanceModal({
       setExtraAddBusy(true);
       setPickErr(null);
       try {
-        const bundle = await fetchDependencyBundle(it.id, 1);
+        const bundle = await fetchDependencyBundle(it.id, 1, {
+          rootKitId: template?.rootKitId || template?.catalogItemId,
+        });
         const hasOptionalDeps = (bundle?.lines || []).some((l) => !l.isMain);
         if (hasOptionalDeps) {
           setPendingExtraDep({ bundle });
@@ -489,7 +496,9 @@ export function KitInstanceModal({
           { groupKey: 'telemetry', groupLabel: label, groupSort, warnDuplicates: true }
         );
       } else if ((Number(it.dependencyCount) || 0) > 0 && fetchDependencyBundle) {
-        const bundle = await fetchDependencyBundle(it.id, 1);
+        const bundle = await fetchDependencyBundle(it.id, 1, {
+          rootKitId: template?.rootKitId || template?.catalogItemId,
+        });
         const parts = bundle?.lines || [];
         if (!parts.length) {
           setPickErr('No se pudieron cargar las dependencias.');
@@ -732,19 +741,31 @@ export function KitInstanceModal({
                 ? 'Guardando…'
                 : 'Agregando…'
               : editMode
-                ? hidePrices
-                  ? 'Guardar cambios'
-                  : `Guardar cambios (${formatUsd(totalNet)})`
-                : hidePrices
-                  ? 'Agregar conjunto'
-                  : `Agregar conjunto (${formatUsd(totalNet)})`}
+                ? Number.isFinite(totalNet)
+                  ? `Guardar cambios (${formatUsd(totalNet)})`
+                  : 'Guardar cambios'
+                : Number.isFinite(totalNet)
+                  ? `Agregar conjunto (${formatUsd(totalNet)})`
+                  : 'Agregar conjunto'}
           </button>
         </>
       }
     >
       <p className="muted mono" style={{ fontSize: 12, marginBottom: 12, lineHeight: 1.45 }}>
         {helpText}
+        {hidePrices ? (
+          <>
+            {' '}
+            Solo se muestra el <strong>precio total</strong> del conjunto (sin desglose por componente).
+          </>
+        ) : null}
       </p>
+      {hidePrices && Number.isFinite(totalNet) && (
+        <p className="mono" style={{ fontSize: 13, marginBottom: 10, color: 'var(--cyan)' }}>
+          Total del conjunto: {formatUsd(totalNet)}
+          {discountPct > 0 ? ` (con ${discountPct}% desc.)` : ''}
+        </p>
+      )}
       {nestedDefaultsAsk && (
         <div
           className="banner"

@@ -66,6 +66,8 @@ export function ProjectBudgetPage() {
   const isAdmin = canManageCatalog();
   const isCommercial = user?.role === 'COMERCIAL';
   const hideItemPrices = false;
+  /** Desglose de componentes en KIT / conjuntos: solo ADMIN y SUPERUSER. */
+  const hideKitBreakdown = !isAdmin;
   /** Editar celdas, quitar línea y limpiar presupuesto: comercial en propios/compartidos; catálogo solo admin. */
   const canEditBudgetLines = canWrite && !viewerMode;
   const canEditUnitPrices = canEditBudgetLines;
@@ -2912,7 +2914,7 @@ export function ProjectBudgetPage() {
         open={!!depAddModal}
         bundle={depAddModal?.bundle}
         busy={depAddBusy}
-        hidePrices={hideItemPrices}
+        hidePrices={hideItemPrices || hideKitBreakdown}
         onClose={() => !depAddBusy && setDepAddModal(null)}
         onConfirm={confirmDependencyAdd}
       />
@@ -2924,18 +2926,25 @@ export function ProjectBudgetPage() {
         editMode={!!kitModal?.editMode}
         catalogItems={catalogPricedForProject}
         busy={kitAddBusy}
-        hidePrices={hideItemPrices}
-        fetchDependencyBundle={(id, qty) =>
-          api.get(
-            `/api/catalog/items/${id}/dependency-bundle?qty=${qty}&projectId=${encodeURIComponent(projectId)}`
-          )
-        }
+        hidePrices={hideItemPrices || hideKitBreakdown}
+        fetchDependencyBundle={(id, qty, opts = {}) => {
+          const q = new URLSearchParams({
+            qty: String(qty),
+            projectId: String(projectId),
+          });
+          const rootKitId = opts.rootKitId || kitModal?.template?.rootKitId || kitModal?.template?.catalogItemId;
+          if (rootKitId) q.set('rootKitId', rootKitId);
+          return api.get(`/api/catalog/items/${id}/dependency-bundle?${q.toString()}`);
+        }}
         fetchKitTemplate={(id, qty = 1, opts = {}) => {
           const q = new URLSearchParams({
             qty: String(qty),
             projectId: String(projectId),
           });
           if (opts.expandNested === false) q.set('expandNested', '0');
+          const rootKitId =
+            opts.rootKitId || kitModal?.template?.rootKitId || kitModal?.template?.catalogItemId;
+          if (rootKitId) q.set('rootKitId', rootKitId);
           return api.get(`/api/catalog/items/${id}/kit-template?${q.toString()}`);
         }}
         onClose={() => !kitAddBusy && setKitModal(null)}

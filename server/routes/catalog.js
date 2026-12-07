@@ -48,6 +48,7 @@ const {
   resolveKitTemplate,
 } = require('../lib/catalogKit');
 const { applyKitRegularize } = require('../lib/catalogKitRegularize');
+const { assertBudgetCatalogItemAccess } = require('../lib/catalogNestedAccess');
 const { formatKitPriceRange } = require('../../shared/kitPriceRange.cjs');
 const {
   resolveDualPriceFields,
@@ -64,7 +65,6 @@ const {
   loadUserFlags,
   sanitizeKitTemplate,
   sanitizeDependencyBundle,
-  canSeeUnreleasedCatalog,
 } = require('../lib/commercialVisibility');
 const { applyLinePricesForMarket, getProjectQuotationMarket } = require('../lib/pricingMarket');
 
@@ -1316,11 +1316,18 @@ router.post(
 router.get('/items/:id/kit-template', requireAuth, [param('id').isUUID()], async (req, res) => {
   try {
     const userFlags = await loadUserFlags(req.user.id);
-    if (!canSeeUnreleasedCatalog(userFlags)) {
-      const { rows: vis } = await pool.query(`SELECT released FROM catalog_items WHERE id = $1`, [req.params.id]);
-      if (vis[0] && vis[0].released === false) {
-        return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Ítem no encontrado' } });
-      }
+    const rootKitId =
+      req.query.rootKitId && uuidValidate(req.query.rootKitId)
+        ? req.query.rootKitId
+        : req.query.parentItemId && uuidValidate(req.query.parentItemId)
+          ? req.query.parentItemId
+          : null;
+    const access = await assertBudgetCatalogItemAccess(req.params.id, userFlags, { rootKitId });
+    if (!access.ok) {
+      return res.status(404).json({
+        success: false,
+        error: { code: access.code || 'NOT_FOUND', message: access.message || 'Ítem no encontrado' },
+      });
     }
     const qty = req.query.qty != null ? Number(req.query.qty) : 1;
     const projectId = req.query.projectId;
@@ -1343,6 +1350,7 @@ router.get('/items/:id/kit-template', requireAuth, [param('id').isUUID()], async
           .filter((l) => l.included !== false)
           .reduce((s, l) => s + Number(l.qty) * Number(l.unitPrice), 0) * 100
       ) / 100;
+    const effectiveRoot = rootKitId || template.catalogItemId;
     return res.json({
       success: true,
       data: sanitizeKitTemplate(userFlags, {
@@ -1350,6 +1358,7 @@ router.get('/items/:id/kit-template', requireAuth, [param('id').isUUID()], async
         lines,
         templatePrice,
         quotationMarket: market,
+        rootKitId: effectiveRoot,
       }),
     });
   } catch (err) {
@@ -1365,11 +1374,18 @@ router.get('/items/:id/kit-template', requireAuth, [param('id').isUUID()], async
 router.get('/items/:id/dependency-bundle', requireAuth, [param('id').isUUID()], async (req, res) => {
   try {
     const userFlags = await loadUserFlags(req.user.id);
-    if (!canSeeUnreleasedCatalog(userFlags)) {
-      const { rows: vis } = await pool.query(`SELECT released FROM catalog_items WHERE id = $1`, [req.params.id]);
-      if (vis[0] && vis[0].released === false) {
-        return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Ítem no encontrado' } });
-      }
+    const rootKitId =
+      req.query.rootKitId && uuidValidate(req.query.rootKitId)
+        ? req.query.rootKitId
+        : req.query.parentItemId && uuidValidate(req.query.parentItemId)
+          ? req.query.parentItemId
+          : null;
+    const access = await assertBudgetCatalogItemAccess(req.params.id, userFlags, { rootKitId });
+    if (!access.ok) {
+      return res.status(404).json({
+        success: false,
+        error: { code: access.code || 'NOT_FOUND', message: access.message || 'Ítem no encontrado' },
+      });
     }
     const qty = req.query.qty != null ? Number(req.query.qty) : 1;
     const bundle = await resolveDependencyBundle(req.params.id, qty);
