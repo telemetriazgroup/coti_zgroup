@@ -2,7 +2,7 @@
 
 const TELEMETRY_PREFIX = 'TEL';
 const TELEMETRY_GROUP_KEY = 'telemetry';
-const TELEMETRY_GROUP_LABEL = 'Telemetría';
+const TELEMETRY_GROUP_LABEL = 'INSTALACIÓN DE TELEMETRÍA';
 /** Un solo bloque anidado en el modal de zona (todas las líneas TEL comparten este sort). */
 const TELEMETRY_GROUP_SORT = 1000;
 

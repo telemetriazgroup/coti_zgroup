@@ -1,4 +1,4 @@
-/** Telemetría a nivel presupuesto: activar/resolver/persistir líneas TEL del proyecto. */
+/** Telemetría a nivel presupuesto: activar/resolver/persistir como conjunto TELEMETRY. */
 
 const { pool } = require('../config/db');
 const {
@@ -11,9 +11,32 @@ const {
   resolveTemplateForBudget,
   computeProjectTelemetryContext,
 } = require('./telemetryTemplate');
+const { recalcBundleHeaderTotals } = require('./projectItemBundles');
+
+function clip(value, max) {
+  if (value == null || value === '') return null;
+  const s = String(value);
+  return s.length <= max ? s : s.slice(0, max);
+}
+
+/** Componentes TEL del presupuesto (bundle TELEMETRY o líneas planas legacy). */
+const TEL_COMPONENTS_WHERE = `
+  pi.project_id = $1
+  AND pi.component_group_key = $2
+  AND COALESCE(pi.is_bundle_header, false) = false
+  AND (
+    pi.is_bundle_component = true
+    OR pi.bundle_id IS NULL
+  )
+`;
 
 async function deleteProjectTelemetryItems(projectId, client = null) {
   const q = client ? client.query.bind(client) : pool.query.bind(pool);
+  // Conjuntos TELEMETRY (cascade a project_items vía FK)
+  await q(`DELETE FROM project_item_bundles WHERE project_id = $1 AND bundle_kind = 'TELEMETRY'`, [
+    projectId,
+  ]);
+  // Legacy: líneas TEL sueltas sin bundle
   await q(
     `DELETE FROM project_items
      WHERE project_id = $1 AND component_group_key = $2 AND bundle_id IS NULL`,
@@ -23,14 +46,44 @@ async function deleteProjectTelemetryItems(projectId, client = null) {
 
 async function insertTelemetryLines(projectId, lines, userId, client = null) {
   const q = client ? client.query.bind(client) : pool.query.bind(pool);
+
+  const included = (lines || []).filter((l) => l && l.included !== false);
+  if (!included.length) return null;
+
+  const { rows: bundleSort } = await q(
+    `SELECT COALESCE(MAX(sort_order), -1) + 1 AS n FROM project_item_bundles WHERE project_id = $1`,
+    [projectId]
+  );
+
+  const { rows: bundleIns } = await q(
+    `INSERT INTO project_item_bundles
+      (project_id, catalog_item_id, instance_label, display_name, unit_price, discount_pct, qty,
+       sort_order, created_by, telemetry_enabled, bundle_kind)
+     VALUES ($1, NULL, 'TEL', $2, 0, 0, 1, $3, $4, true, 'TELEMETRY')
+     RETURNING *`,
+    [projectId, TELEMETRY_GROUP_LABEL, bundleSort[0].n, userId || null]
+  );
+  const bundle = bundleIns[0];
+
   const { rows: maxSort } = await q(
     `SELECT COALESCE(MAX(sort_order), 0)::int AS m FROM project_items WHERE project_id = $1`,
     [projectId]
   );
   let sort = (maxSort[0]?.m || 0) + 1;
 
-  for (const line of lines || []) {
-    if (line.included === false) continue;
+  await q(
+    `INSERT INTO project_items
+      (project_id, catalog_item_id, codigo, descripcion, unidad, tipo, unit_price,
+       official_unit_price, qty, is_custom, category_id, sort_order, apply_adjustment,
+       bundle_id, is_bundle_header, is_bundle_component,
+       created_by, updated_by)
+     VALUES
+      ($1, NULL, 'TEL', $2, 'UND', 'ACTIVO', 0, 0, 1, false, NULL, $3, true,
+       $4, true, false, $5, $5)`,
+    [projectId, TELEMETRY_GROUP_LABEL, sort++, bundle.id, userId || null]
+  );
+
+  for (const line of included) {
     const { rows: cat } = await q(
       `SELECT i.*, c.id AS cat_id
        FROM catalog_items i
@@ -50,21 +103,22 @@ async function insertTelemetryLines(projectId, lines, userId, client = null) {
          component_group_key, component_group_label, component_group_sort,
          created_by, updated_by)
        VALUES
-        ($1,$2,$3,$4,$5,$6,$7,$7,$8,false,$9,$10,true,
-         NULL,false,false,
-         $11,$12,$13,
-         $14,$14)`,
+        ($1,$2,$3,$4,$5,$6,$7,$7,$8,false,$9,$10,false,
+         $11,false,true,
+         $12,$13,$14,
+         $15,$15)`,
       [
         projectId,
         line.catalogItemId,
-        item.codigo || line.codigo || '',
-        item.descripcion || line.descripcion || '',
-        item.unidad || line.unidad || 'UND',
+        clip(item.codigo || line.codigo || '', 50),
+        clip(item.descripcion || line.descripcion || '', 300),
+        clip(item.unidad || line.unidad || 'UND', 30),
         item.tipo || line.tipo || 'ACTIVO',
         unitPrice,
         qty,
         item.category_id || item.cat_id,
         sort++,
+        bundle.id,
         TELEMETRY_GROUP_KEY,
         TELEMETRY_GROUP_LABEL,
         TELEMETRY_GROUP_SORT,
@@ -72,6 +126,9 @@ async function insertTelemetryLines(projectId, lines, userId, client = null) {
       ]
     );
   }
+
+  await recalcBundleHeaderTotals(client || pool, bundle.id, { discountPct: 0 });
+  return bundle.id;
 }
 
 /**
@@ -209,8 +266,9 @@ async function refreshProjectTelemetryQuantities(projectId, userId, client = nul
   }
 
   const { rows: existing } = await q(
-    `SELECT catalog_item_id, qty FROM project_items
-     WHERE project_id = $1 AND component_group_key = $2 AND bundle_id IS NULL`,
+    `SELECT catalog_item_id, qty FROM project_items pi
+     WHERE ${TEL_COMPONENTS_WHERE}
+     ORDER BY pi.sort_order ASC`,
     [projectId, TELEMETRY_GROUP_KEY]
   );
   const lines = existing.map((r) => ({
@@ -229,7 +287,7 @@ async function getProjectTelemetryState(projectId, client = null) {
     `SELECT pi.*, ci.codigo AS cat_codigo
      FROM project_items pi
      LEFT JOIN catalog_items ci ON ci.id = pi.catalog_item_id
-     WHERE pi.project_id = $1 AND pi.component_group_key = $2 AND pi.bundle_id IS NULL
+     WHERE ${TEL_COMPONENTS_WHERE}
      ORDER BY pi.sort_order ASC`,
     [projectId, TELEMETRY_GROUP_KEY]
   );

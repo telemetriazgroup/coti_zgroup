@@ -633,7 +633,7 @@ CREATE TABLE project_item_bundles (
   sort_order      INTEGER NOT NULL DEFAULT 0,
   telemetry_enabled BOOLEAN NOT NULL DEFAULT false,
   bundle_kind     VARCHAR(16) NOT NULL DEFAULT 'KIT'
-                    CHECK (bundle_kind IN ('KIT', 'INSTALL')),
+                    CHECK (bundle_kind IN ('KIT', 'INSTALL', 'TELEMETRY')),
   install_form_id UUID REFERENCES catalog_install_forms(id) ON DELETE SET NULL,
   install_form_code VARCHAR(64),
   install_form_label VARCHAR(300),

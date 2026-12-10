@@ -791,6 +791,18 @@ export function ProjectBudgetPage() {
     if (!row.bundleId) return;
     setErr(null);
     try {
+      if (row.bundleKind === 'TELEMETRY') {
+        if (!canWrite) return;
+        const tel = await api.get(`/api/projects/${projectId}/telemetry`);
+        setTelemetryEnabled(tel.enabled === true);
+        setTelemetryCtx({
+          equivalentQty: Number(tel.equivalentQty) || 0,
+          zoneCount: Number(tel.zoneCount) || 0,
+          items: tel.items || [],
+        });
+        setTelemetryModalOpen(true);
+        return;
+      }
       if (row.bundleKind === 'INSTALL') {
         if (!canWrite) return;
         const data = await api.get(`/api/projects/${projectId}/bundles/${row.bundleId}`);
@@ -1056,10 +1068,16 @@ export function ProjectBudgetPage() {
     setErr(null);
     setDeletingId(id);
     try {
+      const removed = items.find((it) => it.id === id);
       const data = await api.del(`/api/projects/${projectId}/items/${id}`);
       setItems(data.items);
       setTotals(data.totals);
       syncDraftFromItems(data.items);
+      if (removed?.bundleKind === 'TELEMETRY') {
+        setTelemetryEnabled(false);
+        setProject((prev) => (prev ? { ...prev, telemetryEnabled: false } : prev));
+        setTelemetryCtx((prev) => ({ ...prev, items: [] }));
+      }
     } catch (e) {
       setErr(e.message);
     } finally {
@@ -2041,9 +2059,14 @@ export function ProjectBudgetPage() {
                       : 0;
                     const hideComponentPrice = hideKitBreakdown && isComponent;
                     const isInstallBundle = row.bundleKind === 'INSTALL';
-                    const canEditThisBundle = isInstallBundle ? canWrite : canEditKits;
+                    const isTelemetryBundle = row.bundleKind === 'TELEMETRY';
+                    const canEditThisBundle =
+                      isInstallBundle || isTelemetryBundle ? canWrite : canEditKits;
                     const rowQtyEditable =
-                      canEditBudgetLines && !isComponent && !(isHeader && !canEditThisBundle);
+                      canEditBudgetLines &&
+                      !isComponent &&
+                      !(isHeader && !canEditThisBundle) &&
+                      !isTelemetryBundle;
                     const rowPriceEditable =
                       canEditUnitPrices &&
                       !hideComponentPrice &&
@@ -2092,8 +2115,17 @@ export function ProjectBudgetPage() {
                             </button>
                           )}
                           {isHeader && (
-                            <span className="tag tag--ok" style={{ marginRight: 6, fontSize: 9 }}>
-                              {isInstallBundle ? 'INST' : 'KIT'}
+                            <span
+                              className="tag tag--ok"
+                              style={{
+                                marginRight: 6,
+                                fontSize: 9,
+                                ...(isTelemetryBundle
+                                  ? { borderColor: 'var(--violet)', color: 'var(--violet)' }
+                                  : null),
+                              }}
+                            >
+                              {isTelemetryBundle ? 'TEL' : isInstallBundle ? 'INST' : 'KIT'}
                             </span>
                           )}
                           {isHeader && isInstallBundle && row.bundleInstallFormCode ? (
@@ -2105,12 +2137,12 @@ export function ProjectBudgetPage() {
                               {row.bundleInstallFormCode}
                             </span>
                           ) : null}
-                          {isHeader && !isInstallBundle && row.bundleInstanceLabel ? (
+                          {isHeader && !isInstallBundle && !isTelemetryBundle && row.bundleInstanceLabel ? (
                             <span className="tag budget-kit-zona-tag" title="Zona / instancia" style={{ marginRight: 6, fontSize: 9 }}>
                               {row.bundleInstanceLabel}
                             </span>
                           ) : null}
-                          {isHeader && row.bundleTelemetryEnabled ? (
+                          {isHeader && !isTelemetryBundle && row.bundleTelemetryEnabled ? (
                             <span
                               className="tag"
                               title="Este conjunto incluye telemetría"
@@ -2132,8 +2164,14 @@ export function ProjectBudgetPage() {
                             <button
                               type="button"
                               className="budget-kit-name-btn"
-                              disabled={kitAddBusy || depAddBusy}
-                              title={isInstallBundle ? 'Editar forma de instalación' : 'Editar conjunto'}
+                              disabled={kitAddBusy || depAddBusy || telemetryBusy}
+                              title={
+                                isTelemetryBundle
+                                  ? 'Editar instalación de telemetría'
+                                  : isInstallBundle
+                                    ? 'Editar forma de instalación'
+                                    : 'Editar conjunto'
+                              }
                               aria-label={`Editar conjunto ${row.descripcion}`}
                               onClick={() => openEditKitBundle(row)}
                             >
@@ -2380,12 +2418,14 @@ export function ProjectBudgetPage() {
                                 type="button"
                                 className="budget-row-edit-kit"
                                 title={
-                                  isInstallBundle
-                                    ? 'Editar forma de instalación'
-                                    : 'Editar componentes del conjunto'
+                                  isTelemetryBundle
+                                    ? 'Editar instalación de telemetría'
+                                    : isInstallBundle
+                                      ? 'Editar forma de instalación'
+                                      : 'Editar componentes del conjunto'
                                 }
                                 aria-label={`Editar conjunto ${row.descripcion}`}
-                                disabled={kitAddBusy || depAddBusy}
+                                disabled={kitAddBusy || depAddBusy || telemetryBusy}
                                 onClick={() => openEditKitBundle(row)}
                               >
                                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">

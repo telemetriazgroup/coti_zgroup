@@ -1712,14 +1712,28 @@ router.put(
         }
       }
 
-      if (
-        cur[0].is_bundle_header &&
-        !canEditProjectKits(req.user, project, await loadShareContext(req.user, project))
-      ) {
-        return res.status(403).json({
-          success: false,
-          error: { code: 'FORBIDDEN', message: 'Solo el dueño o un administrador pueden modificar kits' },
-        });
+      if (cur[0].is_bundle_header && cur[0].bundle_id) {
+        const { rows: hdrKind } = await pool.query(
+          `SELECT bundle_kind FROM project_item_bundles WHERE id = $1 AND project_id = $2`,
+          [cur[0].bundle_id, req.params.id]
+        );
+        const hdrBundleKind = hdrKind[0]?.bundle_kind || 'KIT';
+        if (hdrBundleKind === 'TELEMETRY') {
+          if (qty != null && Math.abs(Number(qty) - Number(cur[0].qty)) > 0.0005) {
+            return res.status(400).json({
+              success: false,
+              error: {
+                code: 'TELEMETRY_QTY_LOCKED',
+                message: 'La cantidad del conjunto de telemetría es fija; edite los componentes en Config. TEL',
+              },
+            });
+          }
+        } else if (!canEditProjectKits(req.user, project, await loadShareContext(req.user, project))) {
+          return res.status(403).json({
+            success: false,
+            error: { code: 'FORBIDDEN', message: 'Solo el dueño o un administrador pueden modificar kits' },
+          });
+        }
       }
 
       const prevSnap = mapItem(cur[0]);
@@ -1970,9 +1984,22 @@ router.delete('/:id/items/:itemId', requireRole('ADMIN', 'SEMIADMIN', 'COMERCIAL
     const prevSnap = mapItem(cur[0]);
 
     // Kits/zonas: mismo permiso que agregar/editar conjunto (ADMIN lee → puede quitar).
+    // Telemetría (TELEMETRY): quien puede escribir el presupuesto.
     // Líneas sueltas: requieren escritura del proyecto.
     if (cur[0].bundle_id) {
-      if (!canEditProjectKits(req.user, project, shareCtx)) {
+      const { rows: kindRows } = await pool.query(
+        `SELECT bundle_kind FROM project_item_bundles WHERE id = $1 AND project_id = $2`,
+        [cur[0].bundle_id, req.params.id]
+      );
+      const bundleKind = kindRows[0]?.bundle_kind || 'KIT';
+      if (bundleKind === 'TELEMETRY') {
+        if (!canWriteProject(req.user, project, shareCtx)) {
+          return res.status(403).json({
+            success: false,
+            error: { code: 'FORBIDDEN', message: 'Acceso denegado' },
+          });
+        }
+      } else if (!canEditProjectKits(req.user, project, shareCtx)) {
         return res.status(403).json({
           success: false,
           error: { code: 'FORBIDDEN', message: 'Solo el dueño o un administrador pueden quitar kits' },
@@ -1982,6 +2009,12 @@ router.delete('/:id/items/:itemId', requireRole('ADMIN', 'SEMIADMIN', 'COMERCIAL
         cur[0].bundle_id,
         req.params.id,
       ]);
+      if (bundleKind === 'TELEMETRY') {
+        await pool.query(
+          `UPDATE projects SET telemetry_enabled = false, updated_at = NOW() WHERE id = $1`,
+          [req.params.id]
+        );
+      }
     } else {
       if (!canWriteProject(req.user, project, shareCtx)) {
         return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Acceso denegado' } });
