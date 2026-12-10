@@ -130,6 +130,10 @@ async function insertBundleComponents(client, { projectId, userId, bundleId, lin
           : resolved;
       priceStatus = pricesDiffer(cPrice, approvedUnitPrice) ? 'PENDING' : 'APPROVED';
     }
+    const groupSortRaw = Number(line.componentGroupSort);
+    const groupSort = Number.isFinite(groupSortRaw)
+      ? Math.round(groupSortRaw * 10000) / 10000
+      : 0;
     const { rows: compIns } = await client.query(
       `INSERT INTO project_items
         (project_id, catalog_item_id, codigo, descripcion, unidad, tipo, unit_price, official_unit_price,
@@ -155,7 +159,7 @@ async function insertBundleComponents(client, { projectId, userId, bundleId, lin
         bundleId,
         clipVarchar(line.componentGroupKey || 'template', GROUP_KEY_MAX) || 'template',
         clipVarchar(line.componentGroupLabel, GROUP_LABEL_MAX),
-        Number(line.componentGroupSort) || 0,
+        groupSort,
         priceStatus,
         approvedUnitPrice,
       ]

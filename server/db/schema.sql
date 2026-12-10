@@ -585,7 +585,7 @@ CREATE TABLE project_items (
   is_bundle_component BOOLEAN NOT NULL DEFAULT false,
   component_group_key VARCHAR(64),
   component_group_label VARCHAR(300),
-  component_group_sort INT NOT NULL DEFAULT 0,
+  component_group_sort NUMERIC(12, 4) NOT NULL DEFAULT 0,
   qty_per_main    NUMERIC(10,3),
   created_by      UUID REFERENCES users(id) ON DELETE SET NULL,
   created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),

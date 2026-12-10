@@ -57,32 +57,51 @@ function installGroupKey(parentId) {
 }
 
 /**
- * Sort del bloque Forma: nunca el mismo entero que el grupo del padre (p.ej. Anidado),
- * si no las deps se intercalan por código y el encabezado «Forma …» se parte en 2+.
- * Al cambiar ISO↔MARCO se reutiliza el sort ya asignado al bloque install.
+ * Sort del bloque Forma (NUMERIC en BD). Justo después del padre/anidado:
+ * parentSort + 0.5. Si el bloque ya existe con otro sort, se reutiliza.
  */
 function resolveInstallFormGroupSort(parentLine, allLines, gKey) {
-  const parentSort = Number(parentLine?.componentGroupSort) || 0;
+  const parentSort = toGroupSort(parentLine?.componentGroupSort);
   const existing = (allLines || []).find((l) => (l.componentGroupKey || '') === gKey);
-  const existingSort = existing != null ? Number(existing.componentGroupSort) : NaN;
-  // Conservar sort del bloque Forma si ya está separado del Anidado/padre.
+  const existingSort = existing != null ? toGroupSort(existing.componentGroupSort) : NaN;
   if (Number.isFinite(existingSort) && existingSort > 0 && existingSort !== parentSort) {
     return existingSort;
   }
-  return parentSort + 0.5;
+  return roundGroupSort(parentSort + 0.5);
 }
 
-/** Misma clave de grupo contigua; luego código. Evita sectores Forma duplicados. */
+function groupKeyRank(key) {
+  const k = String(key || '');
+  if (k.startsWith('nested:')) return 1;
+  if (k.startsWith('install:')) return 2;
+  if (k === 'telemetry') return 9;
+  return 0;
+}
+
+/** Misma clave contigua; nested antes que Forma; luego código. */
 function sortKitModalLines(list) {
   return [...(list || [])].sort((a, b) => {
-    const ga = Number(a.componentGroupSort) || 0;
-    const gb = Number(b.componentGroupSort) || 0;
+    const ga = toGroupSort(a.componentGroupSort);
+    const gb = toGroupSort(b.componentGroupSort);
     if (ga !== gb) return ga - gb;
+    const ra = groupKeyRank(a.componentGroupKey);
+    const rb = groupKeyRank(b.componentGroupKey);
+    if (ra !== rb) return ra - rb;
     const ka = String(a.componentGroupKey || '');
     const kb = String(b.componentGroupKey || '');
     if (ka !== kb) return ka.localeCompare(kb);
     return String(a.codigo || '').localeCompare(String(b.codigo || ''), 'es', { numeric: true });
   });
+}
+
+function toGroupSort(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return 0;
+  return roundGroupSort(n);
+}
+
+function roundGroupSort(n) {
+  return Math.round(Number(n) * 10000) / 10000;
 }
 
 /** Un solo bloque «Telemetría» en el modal (mismo sort para todas las líneas TEL). */
@@ -213,21 +232,23 @@ export function KitInstanceModal({
         }
         return enriched;
       });
-      // Forma: si compartía sort con Anidado, se intercalaba por código → 2 encabezados.
+      // Forma: si chocaba con el sort del anidado, subir a padre+0.5 (NUMERIC en BD).
       const initLines = sortKitModalLines(
         mapped.map((l) => {
           const gKey = String(l.componentGroupKey || '');
-          if (!gKey.startsWith('install:')) return l;
+          const own = toGroupSort(l.componentGroupSort);
+          if (!gKey.startsWith('install:')) {
+            return own === Number(l.componentGroupSort) ? l : { ...l, componentGroupSort: own };
+          }
           const parentId = l.installParentId || gKey.slice('install:'.length);
           const parent = mapped.find(
             (p) => p.catalogItemId === parentId && !p.installParentId
           );
-          const parentSort = Number(parent?.componentGroupSort) || 0;
-          const own = Number(l.componentGroupSort) || 0;
-          if (own === parentSort) {
-            return { ...l, componentGroupSort: parentSort + 0.5 };
+          const parentSort = toGroupSort(parent?.componentGroupSort);
+          if (own === parentSort || own <= 0) {
+            return { ...l, componentGroupSort: roundGroupSort(parentSort + 0.5) };
           }
-          return l;
+          return { ...l, componentGroupSort: own };
         })
       );
       setLines(initLines);
@@ -840,7 +861,7 @@ export function KitInstanceModal({
       fromTemplate: l.fromTemplate === true,
       componentGroupKey: l.componentGroupKey || 'template',
       componentGroupLabel: l.componentGroupLabel || null,
-      componentGroupSort: Number(l.componentGroupSort) || 0,
+      componentGroupSort: toGroupSort(l.componentGroupSort),
     };
   }
 
@@ -1737,7 +1758,10 @@ export function KitInstanceModal({
                             }}
                             title="Forma de instalación"
                           >
-                            <option value="">Forma…</option>
+                            {!(
+                              l.installFormId ||
+                              installFormMeta[l.catalogItemId]?.selectedFormId
+                            ) && <option value="">Forma…</option>}
                             {(installFormMeta[l.catalogItemId]?.forms || []).map((f) => (
                               <option key={f.id} value={f.id}>
                                 {f.code}
