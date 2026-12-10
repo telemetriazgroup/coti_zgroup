@@ -55,7 +55,7 @@ Los archivados (`deleted_at`) desaparecen del listado. Solo el `SUPERUSER` puede
 | Acción | SUPERUSER | ADMIN | SEMIADMIN | COMERCIAL | VIEWER |
 | --- | --- | --- | --- | --- | --- |
 | Crear proyecto | Sí | Sí | Sí | Sí | No |
-| Editar líneas del presupuesto y planos | Sí | Sí, con acceso de escritura | Sí, en propios, equipo, grupo o compartidos | Sí, en propios o compartidos | No |
+| Editar líneas del presupuesto y planos | Sí | Sí (cualquier proyecto activo) | Sí, en propios, equipo, grupo o compartidos | Sí, en propios o compartidos | No |
 | Editar kits | Sí | Sí, si puede leer el proyecto | Igual que ADMIN | Solo si es el dueño | No |
 | Cambiar nombre, cliente o referencia Odoo | Sí | Sí, en propios o de un comercial de su equipo | Igual, solo equipo propio (un proyecto de otro semiadmin del grupo no) | No | No |
 | Cambiar estado, moneda y tipo de cambio | Sí | Sí, si puede escribir | Sí, si puede escribir | Sí, si puede escribir | No |
@@ -85,7 +85,7 @@ El catálogo maestro (categorías, precios, importación Excel, activar o desact
 | Crear o editar categorías e ítems | Sí | Sí | No | No | No |
 | Plantilla telemetría (fijos ONE/EQUIV/ZONE + opciones con/sin default) | Sí | Sí | No | No | No |
 | Marcar «Puede usar telemetría» (hoja sin deps) | Sí | Sí | No | No | No |
-| Activar/editar telemetría del presupuesto (junto a módulos financieros) | Sí | Sí, si edita presupuesto | Sí, si edita presupuesto | Dueño del proyecto | No |
+| Activar/editar telemetría del presupuesto (junto a módulos financieros) | Sí | Sí (cualquier proyecto activo) | Sí, si edita presupuesto | Dueño del proyecto | No |
 | Pedir alta o cambio de precio | No hace falta | No hace falta | No | Sí | No |
 | Aprobar esas solicitudes | Sí, todas | Sí, de sus comerciales | Sí, de sus comerciales | No | No |
 | Regularizar prefijos de código | Sí | No | No | No | No |

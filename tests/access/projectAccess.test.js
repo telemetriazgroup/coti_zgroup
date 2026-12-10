@@ -11,9 +11,9 @@ describe('visibilidad de proyectos por rol', () => {
   const viewer = { id: 'v1', role: 'VIEWER' };
   const project = { id: 'p1', created_by: owner.id, assigned_viewer: viewer.id };
 
-  it('ADMIN lee todos los proyectos; no escribe los ajenos', () => {
+  it('ADMIN lee y escribe todos los proyectos', () => {
     assert.strictEqual(canReadProject(admin, project, {}), true);
-    assert.strictEqual(canWriteProject(admin, project, {}), false);
+    assert.strictEqual(canWriteProject(admin, project, {}), true);
     assert.strictEqual(canWriteProject(admin, { ...project, created_by: admin.id }, {}), true);
   });
 

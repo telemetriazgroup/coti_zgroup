@@ -17,6 +17,8 @@ function canReadProject(user, row, ctx = {}) {
 
 function canWriteProject(user, row, ctx = {}) {
   if (isSuperuser(user)) return true;
+  // ADMIN gestiona el negocio: escribe cualquier proyecto activo que pueda ver.
+  if (user.role === 'ADMIN') return true;
   if (row.created_by === user.id) return true;
   if (ctx.isSharedWithMe && (isAdminLikeRole(user.role) || user.role === 'COMERCIAL')) return true;
   if (isAdminLikeRole(user.role) && (ctx.isTeamCommercial || ctx.isGroupAccess)) return true;
