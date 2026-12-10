@@ -14,6 +14,18 @@ function fetchDirectDependencies(parentItemId, client) {
   return require('./catalogItemDependencies').fetchDirectDependencies(parentItemId, client);
 }
 
+function computeInstallFormTotals(itemId, client) {
+  return require('./catalogItemDependencies').computeInstallFormTotals(itemId, client);
+}
+
+function resolveDependencyBundle(itemId, qty, client, opts) {
+  return require('./catalogItemDependencies').resolveDependencyBundle(itemId, qty, client, opts);
+}
+
+function installGroupKey(parentId) {
+  return `install:${parentId}`;
+}
+
 function getPool() {
   return require('../config/db').pool;
 }
@@ -74,7 +86,29 @@ function mapDepToRangeNode(dep, market = 'NACIONAL') {
     nestedDeps: dep.nestedDeps || null,
     unitPriceMin: child.unitPriceMin != null ? Number(child.unitPriceMin) : null,
     unitPriceMax: child.unitPrice != null ? Number(child.unitPrice) : null,
+    installFormsEnabled: child.installFormsEnabled === true,
+    childInstallFormId: dep.childInstallFormId || null,
   };
+}
+
+/**
+ * Adjunta rango de totales por forma (principal + deps).
+ * Mantiene unitPrice base del hijo; el rango usa unitPriceMin/Max (= totales forma).
+ */
+async function applyInstallFormPricingToNode(node, dep, client) {
+  if (!node.installFormsEnabled || !dep?.childItemId) return node;
+  const stats = await computeInstallFormTotals(dep.childItemId, client);
+  if (!stats) return node;
+  const preferredId = dep.childInstallFormId || stats.defaultFormId;
+  const chosen =
+    stats.forms.find((f) => f.id === preferredId) ||
+    stats.forms.find((f) => f.id === stats.defaultFormId) ||
+    stats.forms[0];
+  node.childInstallFormId = chosen?.id || preferredId || null;
+  node.installFormId = node.childInstallFormId;
+  node.unitPriceMin = stats.minTotal;
+  node.unitPriceMax = stats.maxTotal;
+  return node;
 }
 
 /**
@@ -101,6 +135,9 @@ async function loadDepsTree(parentItemId, client = null, opts = {}) {
   for (const dep of deps) {
     const node = mapDepToRangeNode(dep, market);
     node.unitPrice = nodeUnitPrice(node, market);
+    if (node.installFormsEnabled) {
+      await applyInstallFormPricingToNode(node, dep, client);
+    }
     if (node.isKit && depth < maxDepth) {
       node.nestedDeps = await loadDepsTree(dep.childItemId, client, {
         ...opts,
@@ -469,7 +506,12 @@ async function expandIncludedNestedDefaults(lines, qtyMain, client, opts = {}) {
 
     groupSortBase += 1;
     const groupKey = `nested:${line.catalogItemId}`;
-    const groupLabel = `Anidado — ${line.codigo || line.descripcion || 'PF'}`;
+    const parentCodigo = line.codigo || childItem?.codigo || '';
+    const parentDesc = line.descripcion || childItem?.descripcion || '';
+    const groupLabel =
+      parentCodigo && parentDesc
+        ? `Anidado — ${parentCodigo} — ${parentDesc}`
+        : `Anidado — ${parentCodigo || parentDesc || 'PF'}`;
     const groupSort = Number(line.componentGroupSort) || groupSortBase;
 
     for (const leaf of leaves) {
@@ -492,7 +534,11 @@ async function expandIncludedNestedDefaults(lines, qtyMain, client, opts = {}) {
         isNestedKit: false,
         nestedConfigured: true,
         nestedParentId: line.catalogItemId,
-        nestedParentCodigo: line.codigo || null,
+        nestedParentCodigo: parentCodigo || null,
+        nestedParentDescripcion: parentDesc || null,
+        installFormsEnabled: leaf.installFormsEnabled === true,
+        installFormId: leaf.installFormId || leaf.childInstallFormId || null,
+        childInstallFormId: leaf.childInstallFormId || leaf.installFormId || null,
         componentGroupKey: groupKey,
         componentGroupLabel: groupLabel,
         componentGroupSort: groupSort,
@@ -500,6 +546,79 @@ async function expandIncludedNestedDefaults(lines, qtyMain, client, opts = {}) {
     }
   }
 
+  return out;
+}
+
+/**
+ * Expande formas de instalación de líneas incluidas (opción/fijo con installFormsEnabled).
+ */
+async function expandIncludedInstallForms(lines, client = null) {
+  const out = [];
+  let groupSortBase = (lines || []).reduce((m, l) => Math.max(m, Number(l.componentGroupSort) || 0), 0);
+
+  for (const line of lines || []) {
+    out.push(line);
+    if (
+      line.included === false ||
+      !line.installFormsEnabled ||
+      line.installParentId ||
+      line.isNestedKit
+    ) {
+      continue;
+    }
+    const parentId = line.catalogItemId;
+    const already = (lines || []).some(
+      (l) => (l.componentGroupKey || '') === installGroupKey(parentId) || l.installParentId === parentId
+    );
+    if (already) continue;
+
+    const formId = line.installFormId || line.childInstallFormId || null;
+    let bundle;
+    try {
+      bundle = await resolveDependencyBundle(parentId, Number(line.qty) || 1, client, {
+        formId,
+      });
+    } catch {
+      continue;
+    }
+    if (!bundle?.installFormsEnabled || !bundle.selectedFormId) continue;
+
+    groupSortBase += 1;
+    const formCode = bundle.selectedFormCode || '';
+    const groupLabel = `Forma ${formCode} — ${line.codigo || ''}`.trim();
+    const groupSort = Number(line.componentGroupSort) || groupSortBase;
+
+    // Marca la línea padre con la forma seleccionada
+    const idx = out.length - 1;
+    out[idx] = {
+      ...out[idx],
+      installFormId: bundle.selectedFormId,
+      childInstallFormId: bundle.selectedFormId,
+      installFormsEnabled: true,
+    };
+
+    for (const l of bundle.lines || []) {
+      if (l.isMain) continue;
+      out.push({
+        catalogItemId: l.catalogItemId,
+        codigo: l.codigo,
+        descripcion: l.descripcion,
+        unidad: l.unidad,
+        tipo: l.tipo,
+        unitPrice: Number(l.unitPrice) || 0,
+        qty: Number(l.qty) || 1,
+        qtyPerMain: l.qtyPerMain,
+        included: true,
+        fromTemplate: true,
+        fromDefault: true,
+        installParentId: parentId,
+        installFormId: bundle.selectedFormId,
+        componentGroupKey: installGroupKey(parentId),
+        componentGroupLabel: groupLabel,
+        componentGroupSort: groupSort,
+      });
+    }
+  }
   return out;
 }
 
@@ -552,6 +671,7 @@ async function resolveKitTemplate(catalogItemId, rootQty = 1, client = null, opt
     }
 
     const priceNode = mapDepToRangeNode(dep, market);
+    const preferredFormId = dep.childInstallFormId || null;
     lines.push({
       catalogItemId: dep.childItemId,
       codigo: dep.child?.codigo || '',
@@ -572,6 +692,9 @@ async function resolveKitTemplate(catalogItemId, rootQty = 1, client = null, opt
       isDefault: dep.isDefault === true,
       isNestedKit: childIsKit && opts.expandNestedMeta !== false,
       nestedConfigured: childIsKit ? false : undefined,
+      installFormsEnabled: dep.child?.installFormsEnabled === true,
+      childInstallFormId: preferredFormId,
+      installFormId: preferredFormId,
       componentGroupKey:
         mode === 'BUILDER' && role === 'OPTION' && dep.optionGroupKey
           ? `opt:${dep.optionGroupKey}`
@@ -605,6 +728,9 @@ async function resolveKitTemplate(catalogItemId, rootQty = 1, client = null, opt
       maxDepth: MAX_NEST_DEPTH,
       depth: 0,
     });
+  }
+  if (opts.expandInstallForms !== false) {
+    finalLines = await expandIncludedInstallForms(finalLines, client);
   }
 
   const templatePrice = finalLines
@@ -673,6 +799,7 @@ module.exports = {
   normalizeKitDiscountPct,
   applyKitDiscount,
   expandIncludedNestedDefaults,
+  expandIncludedInstallForms,
   applyBuilderInclusion,
   selectDefaultDeps,
 };

@@ -6,6 +6,7 @@ import { fetchCatalog } from '../lib/catalogApi';
 import { useAuth } from '../context/AuthContext';
 import { Modal } from '../components/Modal';
 import { FinanceModules } from '../components/finance/FinanceModules';
+import { BudgetTelemetryModal } from '../components/BudgetTelemetryModal';
 import { ProjectWorkNav } from '../components/ProjectWorkNav';
 import { computeFinance, mergeFinanceParams } from '@shared/finance-engine.js';
 import {
@@ -27,7 +28,10 @@ import { fetchCategoryNextCodigo } from '../lib/catalogCodigoApi';
 import { MeasureUnitSelect } from '../components/MeasureUnitSelect';
 import { buildConsolidatedKitBudgetRows } from '@shared/kitBudgetRows.js';
 import { MarketIcon } from '../components/MarketIcon';
-import { financeEditableKeys as resolveFinanceEditableKeys } from '../lib/financeAccess';
+import {
+  canEditAllFinance,
+  financeEditableKeys as resolveFinanceEditableKeys,
+} from '../lib/financeAccess';
 import { catalogUnitPriceForMarket } from '../lib/pricingMarket';
 
 const LS_FINANCE_SIDEBAR = 'zgroup_budget_finance_open';
@@ -65,9 +69,11 @@ export function ProjectBudgetPage() {
   const canWrite = hasRole('ADMIN', 'SEMIADMIN', 'COMERCIAL', 'SUPERUSER');
   const isAdmin = canManageCatalog();
   const isCommercial = user?.role === 'COMERCIAL';
+  /** Panel M5 + PDF Gerencia: solo ADMIN / SUPERUSER. */
+  const canSeeGerencia = canEditAllFinance(user);
   const hideItemPrices = false;
-  /** Desglose de componentes en KIT / conjuntos: solo ADMIN y SUPERUSER. */
-  const hideKitBreakdown = !isAdmin;
+  /** Desglose de componentes en KIT / conjuntos / dependencias: solo ADMIN y SUPERUSER. */
+  const hideKitBreakdown = !isAdmin && !isSuperuser();
   /** Editar celdas, quitar línea y limpiar presupuesto: comercial en propios/compartidos; catálogo solo admin. */
   const canEditBudgetLines = canWrite && !viewerMode;
   const canEditUnitPrices = canEditBudgetLines;
@@ -129,6 +135,8 @@ export function ProjectBudgetPage() {
     qty: '1',
   });
 
+  /** Kits/zonas contraídos por defecto; el id del bundle se agrega al expandir detalle. */
+  const [expandedKitBundles, setExpandedKitBundles] = useState(() => new Set());
   const [deletingId, setDeletingId] = useState(null);
   const [reviewingId, setReviewingId] = useState(null);
   const [canReviewPrices, setCanReviewPrices] = useState(false);
@@ -144,6 +152,14 @@ export function ProjectBudgetPage() {
   const [financeEdits, setFinanceEdits] = useState([]);
   const [financeMetaOpen, setFinanceMetaOpen] = useState(false);
   const [financeSaving, setFinanceSaving] = useState(false);
+  const [telemetryEnabled, setTelemetryEnabled] = useState(false);
+  const [telemetryCtx, setTelemetryCtx] = useState({
+    equivalentQty: 0,
+    zoneCount: 0,
+    items: [],
+  });
+  const [telemetryModalOpen, setTelemetryModalOpen] = useState(false);
+  const [telemetryBusy, setTelemetryBusy] = useState(false);
   const financeTcPersistRef = useRef('');
   const commercialAllowed = useMemo(
     () => (isCommercial ? resolveCommercialAllowedModules(user) : null),
@@ -334,6 +350,7 @@ export function ProjectBudgetPage() {
       ]);
       setAccessibleProjects(Array.isArray(projs) ? projs : []);
       setProject(proj);
+      setTelemetryEnabled(proj.telemetryEnabled === true);
       const mergedFp = mergeFinanceParams(proj.financeParams);
       setFinanceParams(mergedFp);
       financeTcPersistRef.current = `${JSON.stringify(mergedFp)}|${Number(proj.tc ?? 3.75)}`;
@@ -341,6 +358,17 @@ export function ProjectBudgetPage() {
         .get(`/api/projects/${projectId}/finance-edits`)
         .then((rows) => setFinanceEdits(Array.isArray(rows) ? rows : []))
         .catch(() => setFinanceEdits([]));
+      api
+        .get(`/api/projects/${projectId}/telemetry`)
+        .then((tel) => {
+          setTelemetryEnabled(tel.enabled === true);
+          setTelemetryCtx({
+            equivalentQty: Number(tel.equivalentQty) || 0,
+            zoneCount: Number(tel.zoneCount) || 0,
+            items: tel.items || [],
+          });
+        })
+        .catch(() => {});
       setProjectStatus(budget.projectStatus);
       setItems(budget.items || []);
       setTotals(budget.totals || { activos: 0, consumibles: 0, lista: 0 });
@@ -405,6 +433,32 @@ export function ProjectBudgetPage() {
     const n = Number(v) > 0 ? Number(v) : 3.75;
     setProject((prev) => (prev ? { ...prev, tc: n } : prev));
   }, []);
+
+  async function applyTelemetry(enabled, payload = {}) {
+    if (!projectId || telemetryBusy) return;
+    setTelemetryBusy(true);
+    setErr(null);
+    try {
+      const data = await api.put(`/api/projects/${projectId}/telemetry`, {
+        enabled: enabled === true,
+        selectedOptionIds: payload.selectedOptionIds || [],
+        lines: payload.lines || null,
+      });
+      setTelemetryEnabled(data.enabled === true);
+      setTelemetryCtx({
+        equivalentQty: Number(data.equivalentQty) || 0,
+        zoneCount: Number(data.zoneCount) || 0,
+        items: data.lines || [],
+      });
+      setProject((prev) => (prev ? { ...prev, telemetryEnabled: data.enabled === true } : prev));
+      setTelemetryModalOpen(false);
+      await loadAll();
+    } catch (e) {
+      setErr(e.message || 'No se pudo actualizar telemetría');
+    } finally {
+      setTelemetryBusy(false);
+    }
+  }
 
   const financeSig = project
     ? `${JSON.stringify(mergeFinanceParams(financeParams))}|${project.tc != null ? Number(project.tc) : 3.75}`
@@ -494,6 +548,36 @@ export function ProjectBudgetPage() {
     () => buildConsolidatedKitBudgetRows(displayBudgetItems),
     [displayBudgetItems]
   );
+
+  const kitComponentCountByBundle = useMemo(() => {
+    const map = new Map();
+    for (const row of budgetTableItems) {
+      if (!row.bundleId || !row.isBundleComponent) continue;
+      map.set(row.bundleId, (map.get(row.bundleId) || 0) + 1);
+    }
+    return map;
+  }, [budgetTableItems]);
+
+  /** Cabeceras de zona + líneas sueltas; componentes solo si el kit está expandido (o hay filtro activo). */
+  const visibleBudgetRows = useMemo(
+    () =>
+      budgetTableItems.filter((row) => {
+        if (!row.isBundleComponent) return true;
+        if (budgetLineQ.trim()) return true;
+        return row.bundleId && expandedKitBundles.has(row.bundleId);
+      }),
+    [budgetTableItems, expandedKitBundles, budgetLineQ]
+  );
+
+  function toggleKitBundleExpand(bundleId) {
+    if (!bundleId) return;
+    setExpandedKitBundles((prev) => {
+      const next = new Set(prev);
+      if (next.has(bundleId)) next.delete(bundleId);
+      else next.add(bundleId);
+      return next;
+    });
+  }
 
   /** Índice de color 1–6 por conjunto KIT, en el orden visual (cabecera + componentes juntos). */
   const bundleGroupById = useMemo(() => {
@@ -614,12 +698,17 @@ export function ProjectBudgetPage() {
     }
     const cat = catById.get(catalogItem.categoryId);
     if (catalogItem.isTelemetry === true || cat?.isTelemetryCategory === true) {
-      setErr('Los insumos de Telemetría se agregan dentro de un kit, con el check «Tiene telemetría».');
+      setErr(
+        'Los insumos TEL se agregan con «Tiene telemetría» en el panel de módulos financieros (presupuesto).'
+      );
       return;
     }
     const isKitProduct = catalogItem.isKit === true || cat?.isKitCategory === true;
     const depCount = Number(catalogItem.dependencyCount) || 0;
-    const hasDeps = depCount > 0 || catalogItem.hasDependencies === true;
+    const hasDeps =
+      depCount > 0 ||
+      catalogItem.hasDependencies === true ||
+      catalogItem.installFormsEnabled === true;
 
     try {
       if (isKitProduct) {
@@ -649,7 +738,7 @@ export function ProjectBudgetPage() {
           setErr('No se pudieron cargar las dependencias de este ítem.');
           return;
         }
-        setDepAddModal({ bundle, mainUnitPrice: unitPrice });
+        setDepAddModal({ bundle, mainUnitPrice: unitPrice, catalogItemId: catalogItem.id });
         return;
       }
       const line = { catalogItemId: catalogItem.id, qty };
@@ -699,9 +788,37 @@ export function ProjectBudgetPage() {
   }
 
   async function openEditKitBundle(row) {
-    if (!canEditKits || !row.bundleId) return;
+    if (!row.bundleId) return;
     setErr(null);
     try {
+      if (row.bundleKind === 'INSTALL') {
+        if (!canWrite) return;
+        const data = await api.get(`/api/projects/${projectId}/bundles/${row.bundleId}`);
+        const preview = await api.get(
+          `/api/catalog/items/${data.catalogItemId}/dependency-bundle?qty=${data.qty || 1}&formId=${encodeURIComponent(data.installFormId || '')}&projectId=${encodeURIComponent(projectId)}`
+        );
+        setDepAddModal({
+          bundle: {
+            ...preview,
+            lines: data.lines?.length
+              ? data.lines.map((l) => ({
+                  ...l,
+                  included: true,
+                  qtyPerMain: l.qtyPerMain,
+                }))
+              : preview.lines,
+            selectedFormId: data.installFormId || preview.selectedFormId,
+            forms: preview.forms || data.forms || [],
+            installFormsEnabled: true,
+          },
+          mainUnitPrice: null,
+          catalogItemId: data.catalogItemId,
+          bundleId: row.bundleId,
+          editMode: true,
+        });
+        return;
+      }
+      if (!canEditKits) return;
       const data = await api.get(`/api/projects/${projectId}/bundles/${row.bundleId}`);
       setKitModal({
         template: data,
@@ -714,11 +831,57 @@ export function ProjectBudgetPage() {
     }
   }
 
-  async function confirmDependencyAdd(selectedLines) {
+  async function reloadDepAddForm(formId, qty) {
+    if (!depAddModal?.catalogItemId && !depAddModal?.bundle?.mainItemId) return;
+    const catalogItemId = depAddModal.catalogItemId || depAddModal.bundle.mainItemId;
+    const q = qty != null ? qty : depAddModal.bundle?.mainQty || 1;
+    try {
+      const bundle = await api.get(
+        `/api/catalog/items/${catalogItemId}/dependency-bundle?qty=${q}&formId=${encodeURIComponent(formId)}&projectId=${encodeURIComponent(projectId)}`
+      );
+      setDepAddModal((prev) =>
+        prev
+          ? {
+              ...prev,
+              bundle: { ...bundle, selectedFormId: formId },
+            }
+          : prev
+      );
+    } catch (e) {
+      setErr(e.message);
+    }
+  }
+
+  async function confirmDependencyAdd(payload) {
     if (!canWrite || !depAddModal) return;
     setDepAddBusy(true);
     setErr(null);
     try {
+      if (payload && payload.mode === 'install') {
+        let data;
+        if (depAddModal.editMode && depAddModal.bundleId) {
+          data = await api.put(`/api/projects/${projectId}/install-bundles/${depAddModal.bundleId}`, {
+            formId: payload.formId,
+            qty: payload.qty,
+            lineQtyOverrides: payload.lineQtyOverrides,
+          });
+        } else {
+          data = await api.post(`/api/projects/${projectId}/install-bundles`, {
+            catalogItemId: payload.catalogItemId,
+            formId: payload.formId,
+            qty: payload.qty,
+            unitPrice: depAddModal.mainUnitPrice,
+            lineQtyOverrides: payload.lineQtyOverrides,
+          });
+        }
+        setItems(data.items);
+        setTotals(data.totals);
+        if (data.projectStatus != null) setProjectStatus(data.projectStatus);
+        syncDraftFromItems(data.items);
+        setDepAddModal(null);
+        return;
+      }
+      const selectedLines = Array.isArray(payload) ? payload : [];
       const lines = selectedLines.map((l) => {
         const row = { catalogItemId: l.catalogItemId, qty: Number(l.qty) };
         if (l.isMain && depAddModal.mainUnitPrice != null) row.unitPrice = depAddModal.mainUnitPrice;
@@ -828,8 +991,8 @@ export function ProjectBudgetPage() {
       openReportBlockedModal();
       return;
     }
-    const pdfKind = isCommercial ? 'CLIENTE' : kind;
-    if (isCommercial && kind === 'GERENCIA') return;
+    const pdfKind = canSeeGerencia ? kind : 'CLIENTE';
+    if (!canSeeGerencia && kind === 'GERENCIA') return;
     if (pdfPollRef.current) {
       clearInterval(pdfPollRef.current);
       pdfPollRef.current = null;
@@ -1676,14 +1839,40 @@ export function ProjectBudgetPage() {
                   />
                   <span>Módulos financieros</span>
                 </label>
-                {financeDirty && (
+                {canEditBudgetLines && (
+                  <label
+                    className="budget-fin-toggle"
+                    title="Telemetría del presupuesto (N / zonas). Desactive ítems o cambie cantidades; no se eliminan."
+                  >
+                    <input
+                      type="checkbox"
+                      checked={telemetryEnabled === true || telemetryModalOpen}
+                      disabled={telemetryBusy}
+                      onChange={(e) => {
+                        const on = e.target.checked;
+                        if (on) {
+                          setTelemetryModalOpen(true);
+                          return;
+                        }
+                        if (telemetryModalOpen && !telemetryEnabled) {
+                          setTelemetryModalOpen(false);
+                          return;
+                        }
+                        applyTelemetry(false);
+                      }}
+                    />
+                    <span>Tiene telemetría</span>
+                  </label>
+                )}
+                {canEditBudgetLines && telemetryEnabled && (
                   <button
                     type="button"
-                    className="btn btn-primary budget-fin-update"
-                    disabled={financeSaving}
-                    onClick={saveFinanceModule}
+                    className="btn btn-ghost mono"
+                    style={{ fontSize: 11, padding: '4px 10px' }}
+                    disabled={telemetryBusy}
+                    onClick={() => setTelemetryModalOpen(true)}
                   >
-                    {financeSaving ? 'Guardando…' : 'Actualizar'}
+                    Config. TEL
                   </button>
                 )}
                 <div className="budget-line-meta">
@@ -1830,14 +2019,14 @@ export function ProjectBudgetPage() {
                       Agregue ítems desde el catálogo o una pieza personalizada.
                     </td>
                   </tr>
-                ) : budgetTableItems.length === 0 ? (
+                ) : visibleBudgetRows.length === 0 ? (
                   <tr>
                     <td colSpan={budgetTableColSpan} className="muted">
                       Ninguna línea coincide con la búsqueda.
                     </td>
                   </tr>
                 ) : (
-                  budgetTableItems.map((row, idx) => {
+                  visibleBudgetRows.map((row, idx) => {
                     const dr = getDraft(row.id);
                     const catLabel = row.categoryNombre || '—';
                     const nPart = idx + 1;
@@ -1846,9 +2035,18 @@ export function ProjectBudgetPage() {
                     const metaTitle = `Categoría: ${catLabel} · Tipo: ${tip} · Agregó: ${formatItemTraceUser(row.createdByName, row.createdByEmail)} · Editó: ${formatItemTraceUser(row.updatedByName, row.updatedByEmail)}`;
                     const isComponent = row.isBundleComponent;
                     const isHeader = row.isBundleHeader;
-                    const rowQtyEditable = canEditBudgetLines && !isComponent && !(isHeader && !canEditKits);
+                    const kitExpanded = Boolean(row.bundleId && expandedKitBundles.has(row.bundleId));
+                    const kitCompCount = row.bundleId
+                      ? kitComponentCountByBundle.get(row.bundleId) || 0
+                      : 0;
+                    const hideComponentPrice = hideKitBreakdown && isComponent;
+                    const isInstallBundle = row.bundleKind === 'INSTALL';
+                    const canEditThisBundle = isInstallBundle ? canWrite : canEditKits;
+                    const rowQtyEditable =
+                      canEditBudgetLines && !isComponent && !(isHeader && !canEditThisBundle);
                     const rowPriceEditable =
                       canEditUnitPrices &&
+                      !hideComponentPrice &&
                       ((isComponent && canEditKits && (row.kitMergedCount || 1) <= 1) ||
                         (!isComponent && !isHeader));
                     const kitGroup = row.bundleId ? bundleGroupById.get(row.bundleId) : null;
@@ -1869,12 +2067,45 @@ export function ProjectBudgetPage() {
                         </td>
                         <td className="mono budget-td-codigo">{row.codigo}</td>
                         <td className={`budget-td-desc${isHeader ? ' budget-td-desc--kit-header' : ''}`}>
+                          {isHeader && kitCompCount > 0 && (
+                            <button
+                              type="button"
+                              className="budget-kit-expand-btn mono"
+                              aria-expanded={kitExpanded}
+                              title={
+                                kitExpanded
+                                  ? 'Ocultar componentes del conjunto'
+                                  : 'Ver detalle de componentes'
+                              }
+                              aria-label={
+                                kitExpanded
+                                  ? `Contraer ${row.descripcion}`
+                                  : `Detalle de ${row.descripcion}, ${kitCompCount} componentes`
+                              }
+                              onClick={() => toggleKitBundleExpand(row.bundleId)}
+                            >
+                              <span aria-hidden="true">{kitExpanded ? '▾' : '▸'}</span>
+                              <span className="budget-kit-expand-btn__lbl">
+                                {kitExpanded ? 'Ocultar' : 'Detalle'}
+                              </span>
+                              <span className="budget-kit-expand-btn__n">{kitCompCount}</span>
+                            </button>
+                          )}
                           {isHeader && (
                             <span className="tag tag--ok" style={{ marginRight: 6, fontSize: 9 }}>
-                              KIT
+                              {isInstallBundle ? 'INST' : 'KIT'}
                             </span>
                           )}
-                          {isHeader && row.bundleInstanceLabel ? (
+                          {isHeader && isInstallBundle && row.bundleInstallFormCode ? (
+                            <span
+                              className="tag budget-kit-zona-tag"
+                              title={row.bundleInstallFormLabel || 'Forma de instalación'}
+                              style={{ marginRight: 6, fontSize: 9 }}
+                            >
+                              {row.bundleInstallFormCode}
+                            </span>
+                          ) : null}
+                          {isHeader && !isInstallBundle && row.bundleInstanceLabel ? (
                             <span className="tag budget-kit-zona-tag" title="Zona / instancia" style={{ marginRight: 6, fontSize: 9 }}>
                               {row.bundleInstanceLabel}
                             </span>
@@ -1897,12 +2128,12 @@ export function ProjectBudgetPage() {
                               −{Number(row.bundleDiscountPct).toFixed(1)}%
                             </span>
                           ) : null}
-                          {isHeader && canEditKits ? (
+                          {isHeader && canEditThisBundle ? (
                             <button
                               type="button"
                               className="budget-kit-name-btn"
-                              disabled={kitAddBusy}
-                              title="Editar conjunto"
+                              disabled={kitAddBusy || depAddBusy}
+                              title={isInstallBundle ? 'Editar forma de instalación' : 'Editar conjunto'}
                               aria-label={`Editar conjunto ${row.descripcion}`}
                               onClick={() => openEditKitBundle(row)}
                             >
@@ -1999,78 +2230,92 @@ export function ProjectBudgetPage() {
                         <td className={`mono budget-td-unidad${unidadTipoClass}`}>{row.unidad}</td>
                         {!hideItemPrices && (
                           <td className="num budget-td-punit">
-                            {(() => {
-                              const cur = rowPriceEditable
-                                ? parsePriceDraft(dr.unitPrice) ?? Number(row.unitPrice)
-                                : Number(row.unitPrice);
-                              const showListRef =
-                                row.officialUnitPrice != null && unitPricesDiffer(row.officialUnitPrice, cur);
-                              return (
-                                <>
-                                  {showListRef && (
-                                    <div
-                                      className="budget-punit-official mono"
-                                      title="Precio de lista / referencia (catálogo o valor inicial al crear la línea)"
-                                    >
-                                      {formatUsd(row.officialUnitPrice)}
-                                    </div>
-                                  )}
-                                  <div className="budget-punit-row">
-                                    {rowPriceEditable ? (
-                                      <input
-                                        className="form-input table-input mono"
-                                        value={dr.unitPrice}
-                                        aria-label={showListRef ? 'Precio unitario asumido' : 'Precio unitario'}
-                                        onChange={(e) => setDraft(row.id, 'unitPrice', e.target.value)}
-                                      />
-                                    ) : (
-                                      <span
-                                        className="budget-punit-shown mono"
-                                        title={
-                                          isHeader
-                                            ? Number(row.bundleDiscountPct) > 0
-                                              ? `Total del conjunto con descuento ${Number(row.bundleDiscountPct).toFixed(1)}%`
-                                              : 'Precio del conjunto (edite componentes o el descuento en «Editar conjunto»)'
-                                            : isComponent
-                                              ? 'Precio del componente en esta cotización'
-                                              : undefined
-                                        }
+                            {hideComponentPrice ? (
+                              <span
+                                className="muted mono"
+                                title="Precio de componente oculto — solo se muestra el total del conjunto"
+                              >
+                                —
+                              </span>
+                            ) : (
+                              (() => {
+                                const cur = rowPriceEditable
+                                  ? parsePriceDraft(dr.unitPrice) ?? Number(row.unitPrice)
+                                  : Number(row.unitPrice);
+                                const showListRef =
+                                  row.officialUnitPrice != null &&
+                                  unitPricesDiffer(row.officialUnitPrice, cur);
+                                return (
+                                  <>
+                                    {showListRef && (
+                                      <div
+                                        className="budget-punit-official mono"
+                                        title="Precio de lista / referencia (catálogo o valor inicial al crear la línea)"
                                       >
-                                        {formatUsd(row.unitPrice)}
-                                      </span>
+                                        {formatUsd(row.officialUnitPrice)}
+                                      </div>
                                     )}
-                                    {row.pricePending ? (
-                                      <span
-                                        className="budget-price-pending"
-                                        title="Precio pendiente de aprobación"
-                                      >
-                                        *
-                                      </span>
-                                    ) : null}
-                                  </div>
-                                  {canReviewPrices && row.pricePending && (row.kitMergedCount || 1) <= 1 ? (
-                                    <div className="budget-price-review">
-                                      <button
-                                        type="button"
-                                        className="btn btn-ghost mono"
-                                        disabled={reviewingId === row.id}
-                                        onClick={() => reviewPrice(row.id, 'APPROVE')}
-                                      >
-                                        Aprobar
-                                      </button>
-                                      <button
-                                        type="button"
-                                        className="btn btn-ghost mono"
-                                        disabled={reviewingId === row.id}
-                                        onClick={() => reviewPrice(row.id, 'REJECT')}
-                                      >
-                                        Rechazar
-                                      </button>
+                                    <div className="budget-punit-row">
+                                      {rowPriceEditable ? (
+                                        <input
+                                          className="form-input table-input mono"
+                                          value={dr.unitPrice}
+                                          aria-label={
+                                            showListRef ? 'Precio unitario asumido' : 'Precio unitario'
+                                          }
+                                          onChange={(e) => setDraft(row.id, 'unitPrice', e.target.value)}
+                                        />
+                                      ) : (
+                                        <span
+                                          className="budget-punit-shown mono"
+                                          title={
+                                            isHeader
+                                              ? Number(row.bundleDiscountPct) > 0
+                                                ? `Total del conjunto con descuento ${Number(row.bundleDiscountPct).toFixed(1)}%`
+                                                : 'Precio del conjunto (edite componentes o el descuento en «Editar conjunto»)'
+                                              : isComponent
+                                                ? 'Precio del componente en esta cotización'
+                                                : undefined
+                                          }
+                                        >
+                                          {formatUsd(row.unitPrice)}
+                                        </span>
+                                      )}
+                                      {row.pricePending ? (
+                                        <span
+                                          className="budget-price-pending"
+                                          title="Precio pendiente de aprobación"
+                                        >
+                                          *
+                                        </span>
+                                      ) : null}
                                     </div>
-                                  ) : null}
-                                </>
-                              );
-                            })()}
+                                    {canReviewPrices &&
+                                    row.pricePending &&
+                                    (row.kitMergedCount || 1) <= 1 ? (
+                                      <div className="budget-price-review">
+                                        <button
+                                          type="button"
+                                          className="btn btn-ghost mono"
+                                          disabled={reviewingId === row.id}
+                                          onClick={() => reviewPrice(row.id, 'APPROVE')}
+                                        >
+                                          Aprobar
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="btn btn-ghost mono"
+                                          disabled={reviewingId === row.id}
+                                          onClick={() => reviewPrice(row.id, 'REJECT')}
+                                        >
+                                          Rechazar
+                                        </button>
+                                      </div>
+                                    ) : null}
+                                  </>
+                                );
+                              })()
+                            )}
                           </td>
                         )}
                         <td className="num">
@@ -2086,9 +2331,18 @@ export function ProjectBudgetPage() {
                         </td>
                         {!hideItemPrices && (
                           <td className="num mono">
-                            {isComponent ? (
-                              <span className="muted" title="Incluido en el total del conjunto">
-                                {formatUsd(Number(row.qty) * Number(row.unitPrice))}
+                            {hideComponentPrice || isComponent ? (
+                              <span
+                                className="muted"
+                                title={
+                                  hideComponentPrice
+                                    ? 'Incluido en el total del conjunto (sin desglose)'
+                                    : 'Incluido en el total del conjunto'
+                                }
+                              >
+                                {hideComponentPrice
+                                  ? '—'
+                                  : formatUsd(Number(row.qty) * Number(row.unitPrice))}
                               </span>
                             ) : (
                               formatUsd(row.subtotal)
@@ -2111,7 +2365,7 @@ export function ProjectBudgetPage() {
                             <input
                               type="checkbox"
                               checked={row.applyAdjustment !== false}
-                              disabled={!canEditBudgetLines || (isHeader && !canEditKits)}
+                              disabled={!canEditBudgetLines || (isHeader && !canEditThisBundle)}
                               onChange={(e) => toggleApplyAdjustment(row.id, e.target.checked)}
                               aria-label={`Ajuste partida ${row.codigo || nPart}`}
                             />
@@ -2121,13 +2375,17 @@ export function ProjectBudgetPage() {
                         )}
                         {canEditBudgetLines && (
                           <td className="actions-cell budget-actions-cell">
-                            {isHeader && canEditKits && (
+                            {isHeader && canEditThisBundle && (
                               <button
                                 type="button"
                                 className="budget-row-edit-kit"
-                                title="Editar componentes del conjunto"
+                                title={
+                                  isInstallBundle
+                                    ? 'Editar forma de instalación'
+                                    : 'Editar componentes del conjunto'
+                                }
                                 aria-label={`Editar conjunto ${row.descripcion}`}
-                                disabled={kitAddBusy}
+                                disabled={kitAddBusy || depAddBusy}
                                 onClick={() => openEditKitBundle(row)}
                               >
                                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -2147,7 +2405,7 @@ export function ProjectBudgetPage() {
                                 </svg>
                               </button>
                             )}
-                            {!isComponent && !(isHeader && !canEditKits) && (
+                            {!isComponent && !(isHeader && !canEditThisBundle) && (
                             <button
                               type="button"
                               className="budget-row-remove"
@@ -2182,19 +2440,19 @@ export function ProjectBudgetPage() {
                 Partidas:{' '}
                 <span className="mono budget-footer__partidas-num">
                   {budgetLineQ.trim()
-                    ? `${budgetTableItems.length} / ${items.length}`
-                    : budgetTableItems.length}
+                    ? `${visibleBudgetRows.length} / ${items.length}`
+                    : visibleBudgetRows.length}
                 </span>
               </span>
             </div>
             {items.length > 0 && (
               <div className="budget-footer__line budget-footer__codes muted" aria-label="Listado de ítems">
-                {budgetTableItems
+                {visibleBudgetRows
                   .slice(0, 30)
                   .map((row, i) => `#${i + 1} ${(row.codigo || '—').trim() || '—'}`)
                   .join(' · ')}
-                {budgetTableItems.length > 30
-                  ? ` · … (+${budgetTableItems.length - 30} más)`
+                {visibleBudgetRows.length > 30
+                  ? ` · … (+${visibleBudgetRows.length - 30} más)`
                   : ''}
               </div>
             )}
@@ -2243,10 +2501,31 @@ export function ProjectBudgetPage() {
         onTcChange={canWrite && !isCommercial ? handleTcChange : undefined}
         financeEditableKeys={resolveFinanceEditableKeys(user)}
         finPanelClassName="zgroup-scroll"
+        financeDirty={financeDirty}
+        financeSaving={financeSaving}
+        onSaveFinance={saveFinanceModule}
       />
         </aside>
         ) : null}
       </div>
+
+      <BudgetTelemetryModal
+        open={telemetryModalOpen}
+        projectId={projectId}
+        equivalentQty={telemetryCtx.equivalentQty}
+        zoneCount={telemetryCtx.zoneCount}
+        initialItems={telemetryCtx.items || []}
+        busy={telemetryBusy}
+        onClose={() => {
+          if (telemetryBusy) return;
+          setTelemetryModalOpen(false);
+          // Si abrió el modal para activar y canceló sin haber telemetría previa
+          if (!telemetryEnabled) {
+            /* checkbox ya no quedó marcado hasta apply exitoso */
+          }
+        }}
+        onConfirm={(payload) => applyTelemetry(true, payload)}
+      />
 
       {canWrite && (
         <div className="panel budget-export-panel">
@@ -2267,7 +2546,7 @@ export function ProjectBudgetPage() {
                   </>
                 ) : null}
               </>
-            ) : (
+            ) : canSeeGerencia ? (
               <>
                 <strong>Gerencia PDF</strong>: presupuesto, M1–M4 + panel M5 (CP vs LP).{' '}
                 <strong>Cliente PDF</strong>: portada y totales por modalidad sin datos internos (ROA, spreads).
@@ -2275,9 +2554,14 @@ export function ProjectBudgetPage() {
                 El bloque <strong>M5 · Panel gerencial</strong> en la sección de arriba muestra los mismos datos
                 que irán al PDF Gerencia (ajusta el horizonte en meses antes de exportar).
               </>
+            ) : (
+              <>
+                <strong>Cliente PDF</strong>: portada y totales por modalidad. El panel gerencial (M5) y el PDF
+                Gerencia están reservados a ADMIN / SUPERUSER.
+              </>
             )}
           </p>
-          {!isCommercial && (
+          {canSeeGerencia && (
           <div
             className="panel panel--flush"
             style={{ marginTop: 14, padding: 12, border: '1px solid var(--border-dim)', borderRadius: 8 }}
@@ -2338,7 +2622,7 @@ export function ProjectBudgetPage() {
               <span className="fg-lbl" style={{ width: '100%', marginBottom: 4 }}>
                 {isCommercial ? 'Vista previa del reporte cliente' : 'Vista previa (mismo HTML que el PDF)'}
               </span>
-              {!isCommercial && (
+              {canSeeGerencia && (
                 <button
                   type="button"
                   className="btn btn-primary mono"
@@ -2361,11 +2645,11 @@ export function ProjectBudgetPage() {
                   reportsBlocked ? openReportBlockedModal() : setPdfPreviewKind('CLIENTE')
                 }
               >
-                {isCommercial ? 'Vista previa' : 'Ver Cliente'}
+                {isCommercial || !canSeeGerencia ? 'Vista previa' : 'Ver Cliente'}
               </button>
             </div>
             <div className="pdf-export-actions__row" style={{ marginTop: 10 }}>
-              {!isCommercial && (
+              {canSeeGerencia && (
                 <button
                   type="button"
                   className="btn btn-ghost mono"
@@ -2377,7 +2661,7 @@ export function ProjectBudgetPage() {
               )}
               <button
                 type="button"
-                className={`btn mono${isCommercial ? ' btn-primary' : ' btn-ghost'}`}
+                className={`btn mono${isCommercial || !canSeeGerencia ? ' btn-primary' : ' btn-ghost'}`}
                 disabled={pdfBusy}
                 title={
                   reportsBlocked
@@ -2419,13 +2703,14 @@ export function ProjectBudgetPage() {
                   startPdf(k);
                 }}
               >
-                Descargar {isCommercial || pdfPreviewKind === 'CLIENTE' ? 'Cliente' : 'Gerencia'}
+                Descargar{' '}
+                {isCommercial || !canSeeGerencia || pdfPreviewKind === 'CLIENTE' ? 'Cliente' : 'Gerencia'}
               </button>
             </>
           }
         >
           <p className="pdf-preview-hint">
-            {isCommercial ? (
+            {isCommercial || !canSeeGerencia ? (
               <>Resumen para el cliente: partidas sin precios unitarios y modalidades financieras habilitadas (solo montos).</>
             ) : (
               <>
@@ -2435,7 +2720,7 @@ export function ProjectBudgetPage() {
             )}
           </p>
           <div className="pdf-preview-toolbar">
-            {!isCommercial && (
+            {canSeeGerencia && (
             <div className="pdf-preview-tabs" role="tablist" aria-label="Tipo de reporte">
               <button
                 type="button"
@@ -2915,8 +3200,10 @@ export function ProjectBudgetPage() {
         bundle={depAddModal?.bundle}
         busy={depAddBusy}
         hidePrices={hideItemPrices || hideKitBreakdown}
+        editMode={!!depAddModal?.editMode}
         onClose={() => !depAddBusy && setDepAddModal(null)}
         onConfirm={confirmDependencyAdd}
+        onFormChange={(formId, qty) => reloadDepAddForm(formId, qty)}
       />
 
       <KitInstanceModal
@@ -2934,6 +3221,7 @@ export function ProjectBudgetPage() {
           });
           const rootKitId = opts.rootKitId || kitModal?.template?.rootKitId || kitModal?.template?.catalogItemId;
           if (rootKitId) q.set('rootKitId', rootKitId);
+          if (opts.formId) q.set('formId', opts.formId);
           return api.get(`/api/catalog/items/${id}/dependency-bundle?${q.toString()}`);
         }}
         fetchKitTemplate={(id, qty = 1, opts = {}) => {

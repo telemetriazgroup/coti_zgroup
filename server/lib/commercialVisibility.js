@@ -160,6 +160,20 @@ function pickCommercialShowPatch(financeParams, userRow) {
       }
     }
   }
+  if (commercialModuleAllowed(userRow, 'cp') && financeParams.cpPlazo !== undefined) {
+    const n = parseInt(financeParams.cpPlazo, 10);
+    if (Number.isFinite(n)) patch.cpPlazo = Math.min(12, Math.max(1, n));
+  }
+  if (commercialModuleAllowed(userRow, 'lp')) {
+    if (financeParams.lpN !== undefined) {
+      const n = parseInt(financeParams.lpN, 10);
+      if (Number.isFinite(n) && n > 0) patch.lpN = n;
+    }
+    if (financeParams.lpNContrato !== undefined) {
+      const n = parseInt(financeParams.lpNContrato, 10);
+      if (Number.isFinite(n) && n > 0) patch.lpNContrato = n;
+    }
+  }
   return patch;
 }
 
@@ -173,23 +187,45 @@ function sanitizeBudgetItem(item) {
   };
 }
 
-function sanitizeBudgetItemsResponse(userRow, data) {
-  if (canSeeItemPrices(userRow)) return data;
-  const items = (data.items || []).map(sanitizeBudgetItem);
-  const t = data.totals || {};
-  const num = (v) => (v != null ? Number(v) : 0);
-  const totals = {
-    lista: num(t.lista),
-    activos: num(t.activos),
-    consumibles: num(t.consumibles),
-    listaAdj: num(t.listaAdj),
-    listaExempt: num(t.listaExempt),
-    activosAdj: num(t.activosAdj),
-    activosExempt: num(t.activosExempt),
-    consumiblesAdj: num(t.consumiblesAdj),
-    consumiblesExempt: num(t.consumiblesExempt),
+/** Semiadmin/comercial: sin precios unitarios de componentes de kit / dependencias. */
+function sanitizeKitComponentPrices(item) {
+  if (!item || typeof item !== 'object') return item;
+  if (item.isBundleComponent !== true && item.is_bundle_component !== true) return item;
+  return {
+    ...item,
+    unitPrice: null,
+    officialUnitPrice: null,
+    subtotal: null,
+    priceVisibility: 'kit_component_hidden',
   };
-  return { ...data, items, totals, priceVisibility: 'total_only' };
+}
+
+function sanitizeBudgetItemsResponse(userRow, data) {
+  if (!canSeeItemPrices(userRow)) {
+    const items = (data.items || []).map(sanitizeBudgetItem);
+    const t = data.totals || {};
+    const num = (v) => (v != null ? Number(v) : 0);
+    const totals = {
+      lista: num(t.lista),
+      activos: num(t.activos),
+      consumibles: num(t.consumibles),
+      listaAdj: num(t.listaAdj),
+      listaExempt: num(t.listaExempt),
+      activosAdj: num(t.activosAdj),
+      activosExempt: num(t.activosExempt),
+      consumiblesAdj: num(t.consumiblesAdj),
+      consumiblesExempt: num(t.consumiblesExempt),
+    };
+    return { ...data, items, totals, priceVisibility: 'total_only' };
+  }
+  if (!canSeeKitBreakdownPrices(userRow)) {
+    return {
+      ...data,
+      items: (data.items || []).map(sanitizeKitComponentPrices),
+      priceVisibility: 'kit_total_only',
+    };
+  }
+  return { ...data, priceVisibility: 'full' };
 }
 
 function sanitizeCatalogItem(item) {

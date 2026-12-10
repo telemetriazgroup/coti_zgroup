@@ -1,5 +1,11 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { computeFinance, mergeFinanceParams } from '@shared/finance-engine.js';
+import {
+  computeFinance,
+  mergeFinanceParams,
+  CP_PLAZO_OPTIONS,
+  LP_PLAZO_OPTIONS,
+} from '@shared/finance-engine.js';
+import { LpVariantsEditor } from './LpVariantsEditor';
 
 function formatUsd(n) {
   if (n == null || Number.isNaN(n)) return '—';
@@ -261,6 +267,9 @@ export function FinanceModules({
   onTcChange,
   financeEditableKeys = null,
   finPanelClassName = '',
+  financeDirty = false,
+  financeSaving = false,
+  onSaveFinance = null,
 }) {
   const p = useMemo(() => mergeFinanceParams(financeParams), [financeParams]);
   const tc = tcProp != null && Number(tcProp) > 0 ? Number(tcProp) : 3.75;
@@ -307,6 +316,8 @@ export function FinanceModules({
 
   const hideSensitive = !!viewerMode;
   const editableSet = Array.isArray(financeEditableKeys) ? new Set(financeEditableKeys) : null;
+  /** Solo ADMIN/SUPERUSER: null; resto: lista de claves (p. ej. solo plazos). */
+  const canEditFullParams = editableSet == null && !hideSensitive;
   const paramLocked = (key) => {
     if (hideSensitive) return true;
     if (editableSet == null) return false;
@@ -325,6 +336,27 @@ export function FinanceModules({
     }
     onFinanceParamsChange({ ...p, ...next });
   }
+
+  function patchCpPlazo(raw) {
+    const n = Math.min(12, Math.max(1, parseInt(raw, 10) || 1));
+    patch({ cpPlazo: n });
+  }
+
+  function patchLpPlazo(raw) {
+    const n = parseInt(raw, 10) || 12;
+    const next = { lpN: n };
+    if ((Number(p.lpNContrato) || 0) < n) next.lpNContrato = n;
+    patch(next);
+  }
+
+  const cpPlazoSelectValue = CP_PLAZO_OPTIONS.includes(Number(p.cpPlazo))
+    ? Number(p.cpPlazo)
+    : Math.min(12, Math.max(1, Number(p.cpPlazo) || 6));
+  const lpPlazoSelectValue = LP_PLAZO_OPTIONS.includes(Number(p.lpN))
+    ? Number(p.lpN)
+    : LP_PLAZO_OPTIONS.reduce((best, opt) =>
+        Math.abs(opt - (Number(p.lpN) || 24)) < Math.abs(best - (Number(p.lpN) || 24)) ? opt : best
+      );
 
   const { m1, m2, m3, m4, m5 } = fin;
   const handleTc = typeof onTcChange === 'function' ? onTcChange : () => {};
@@ -363,6 +395,21 @@ export function FinanceModules({
       </label>
     );
   }
+
+  const saveBar =
+    financeDirty && typeof onSaveFinance === 'function' ? (
+      <div className="fin-panel__save-bar" role="status">
+        <span className="fin-panel__save-hint mono">Cambios sin guardar</span>
+        <button
+          type="button"
+          className="btn btn-primary budget-fin-update"
+          disabled={financeSaving}
+          onClick={onSaveFinance}
+        >
+          {financeSaving ? 'Guardando…' : 'Actualizar'}
+        </button>
+      </div>
+    ) : null;
 
   if (showCommercialView) {
     const shown = commercialModules || {};
@@ -437,6 +484,40 @@ export function FinanceModules({
               )}
             </>
           )}
+          {!hideSensitive && (shown.cp || shown.lp) && (
+            <div className="fin-grid fin-grid--2" style={{ margin: '8px 12px' }}>
+              {shown.cp && !paramLocked('cpPlazo') && (
+                <FinParam label="Plazo corto plazo (meses)" hint={HINT.cpPlazo}>
+                  <select
+                    className="form-input mono fin-input-lg"
+                    value={cpPlazoSelectValue}
+                    onChange={(e) => patchCpPlazo(e.target.value)}
+                  >
+                    {CP_PLAZO_OPTIONS.map((m) => (
+                      <option key={m} value={m}>
+                        {m} meses
+                      </option>
+                    ))}
+                  </select>
+                </FinParam>
+              )}
+              {shown.lp && !paramLocked('lpN') && (
+                <FinParam label="Plazo largo plazo (meses)" hint={HINT.lpN}>
+                  <select
+                    className="form-input mono fin-input-lg"
+                    value={lpPlazoSelectValue}
+                    onChange={(e) => patchLpPlazo(e.target.value)}
+                  >
+                    {LP_PLAZO_OPTIONS.map((m) => (
+                      <option key={m} value={m}>
+                        {m} meses
+                      </option>
+                    ))}
+                  </select>
+                </FinParam>
+              )}
+            </div>
+          )}
         </div>
         <div className="fin-result fin-result--cyan mono fin-summary-kpis">
           {shown.m1 && (
@@ -475,7 +556,7 @@ export function FinanceModules({
                 <strong>{fmt(m3.phase1Detail.rentaCliente)}/mes</strong>
               </div>
               <div className="fin-summary-kpi">
-                <span>Plazo préstamo banco</span>
+                <span>Plazo LP</span>
                 <strong>{m3.lpNPrestamo ?? p.lpN} meses</strong>
               </div>
             </>
@@ -507,6 +588,7 @@ export function FinanceModules({
             </>
           )}
         </div>
+        {saveBar}
       </div>
     );
   }
@@ -517,8 +599,17 @@ export function FinanceModules({
         <div className="fin-panel__head">
           <h2 className="fin-panel__title">Módulos financieros</h2>
           <p className="fin-panel__intro">
-            <strong>M1</strong> fija el total de venta; <strong>M2–M4</strong> en cascada (CP / LP cost-plus / estacionalidad).{' '}
-            <strong>M5</strong> compara con el PDF Gerencia. Importes en USD (motor); vista PEN referencial con T.C.
+            <strong>M1</strong> fija el total de venta; <strong>M2–M4</strong> en cascada (CP / LP cost-plus / estacionalidad).
+            {canEditFullParams ? (
+              <>
+                {' '}
+                <strong>M5</strong> compara con el PDF Gerencia.
+              </>
+            ) : null}{' '}
+            Importes en USD (motor); vista PEN referencial con T.C.
+            {!canEditFullParams ? (
+              <> En CP/LP solo puede ajustar el plazo; el resto de parámetros lo define administración.</>
+            ) : null}
           </p>
           <FinCurrencyBar
             displayCurrency={cur}
@@ -639,72 +730,76 @@ export function FinanceModules({
         {p.enableCp !== false && (
           <>
             {!hideSensitive && (
-              <div className="fin-grid fin-grid--3">
-                <FinParam label="Plazo contrato (meses)" hint={HINT.cpPlazo}>
-                  <input
-                    type="number"
-                    min={1}
-                    className="form-input mono fin-input-lg"
-                    value={p.cpPlazo}
-                    disabled={paramLocked('cpPlazo')}
-                    onChange={(e) => patch({ cpPlazo: parseInt(e.target.value, 10) || 1 })}
-                  />
-                </FinParam>
-                <FinParam label="Vida útil CP (meses)" hint={HINT.cpVida}>
-                  <input
-                    type="number"
-                    min={1}
-                    className="form-input mono fin-input-lg"
-                    value={p.cpVida}
-                    disabled={paramLocked('cpVida')}
-                    onChange={(e) => patch({ cpVida: parseInt(e.target.value, 10) || 1 })}
-                  />
-                </FinParam>
-                <FinParam label="Gtos. op. % anual" hint={HINT.cpOp}>
-                  <input
-                    type="number"
-                    step="0.5"
-                    className="form-input mono fin-input-lg"
-                    value={p.cpOp}
-                    disabled={paramLocked('cpOp')}
-                    onChange={(e) => patch({ cpOp: parseFloat(e.target.value) || 0 })}
-                  />
-                </FinParam>
-                <FinParam label="ROA % anual" hint={HINT.cpRoa}>
-                  <input
-                    type="number"
-                    step="0.5"
-                    className="form-input mono fin-input-lg"
-                    value={p.cpRoa}
-                    disabled={paramLocked('cpRoa')}
-                    onChange={(e) => patch({ cpRoa: parseFloat(e.target.value) || 0 })}
-                  />
-                </FinParam>
-                <FinParam label="Máx. recuperación %" hint={HINT.cpPeMaxPct}>
-                  <input
-                    type="number"
-                    step="1"
-                    min="0"
-                    className="form-input mono fin-input-lg"
-                    value={p.cpPeMaxPct ?? 50}
-                    disabled={paramLocked('cpPeMaxPct')}
-                    onChange={(e) => patch({ cpPeMaxPct: parseFloat(e.target.value) || 0 })}
-                  />
-                </FinParam>
-                <FinParam label="Merma montaje %" hint={HINT.cpMerma}>
-                  <input
-                    type="number"
-                    step="0.5"
-                    className="form-input mono fin-input-lg"
-                    value={p.cpMerma}
-                    disabled={paramLocked('cpMerma')}
-                    onChange={(e) => patch({ cpMerma: parseFloat(e.target.value) || 0 })}
-                  />
-                </FinParam>
+              <div className={`fin-grid ${canEditFullParams ? 'fin-grid--3' : 'fin-grid--2'}`}>
+                {!paramLocked('cpPlazo') && (
+                  <FinParam label="Plazo contrato (meses)" hint={HINT.cpPlazo}>
+                    <select
+                      className="form-input mono fin-input-lg"
+                      value={cpPlazoSelectValue}
+                      onChange={(e) => patchCpPlazo(e.target.value)}
+                    >
+                      {CP_PLAZO_OPTIONS.map((m) => (
+                        <option key={m} value={m}>
+                          {m} meses
+                        </option>
+                      ))}
+                    </select>
+                  </FinParam>
+                )}
+                {canEditFullParams && (
+                  <>
+                    <FinParam label="Vida útil CP (meses)" hint={HINT.cpVida}>
+                      <input
+                        type="number"
+                        min={1}
+                        className="form-input mono fin-input-lg"
+                        value={p.cpVida}
+                        onChange={(e) => patch({ cpVida: parseInt(e.target.value, 10) || 1 })}
+                      />
+                    </FinParam>
+                    <FinParam label="Gtos. op. % anual" hint={HINT.cpOp}>
+                      <input
+                        type="number"
+                        step="0.5"
+                        className="form-input mono fin-input-lg"
+                        value={p.cpOp}
+                        onChange={(e) => patch({ cpOp: parseFloat(e.target.value) || 0 })}
+                      />
+                    </FinParam>
+                    <FinParam label="ROA % anual" hint={HINT.cpRoa}>
+                      <input
+                        type="number"
+                        step="0.5"
+                        className="form-input mono fin-input-lg"
+                        value={p.cpRoa}
+                        onChange={(e) => patch({ cpRoa: parseFloat(e.target.value) || 0 })}
+                      />
+                    </FinParam>
+                    <FinParam label="Máx. recuperación %" hint={HINT.cpPeMaxPct}>
+                      <input
+                        type="number"
+                        step="1"
+                        min="0"
+                        className="form-input mono fin-input-lg"
+                        value={p.cpPeMaxPct ?? 50}
+                        onChange={(e) => patch({ cpPeMaxPct: parseFloat(e.target.value) || 0 })}
+                      />
+                    </FinParam>
+                    <FinParam label="Merma montaje %" hint={HINT.cpMerma}>
+                      <input
+                        type="number"
+                        step="0.5"
+                        className="form-input mono fin-input-lg"
+                        value={p.cpMerma}
+                        onChange={(e) => patch({ cpMerma: parseFloat(e.target.value) || 0 })}
+                      />
+                    </FinParam>
+                  </>
+                )}
               </div>
             )}
             <div className="fin-table mono fin-table--xl">
-              {!hideSensitive && (
+              {canEditFullParams && (
                 <>
                   <div className="fin-table__row">
                     <span>Depreciación / mes</span>
@@ -754,8 +849,14 @@ export function FinanceModules({
                 <span>Renta al cliente</span>
                 <span>{fmt(m2.rentaCliente)}/mes</span>
               </div>
+              {!canEditFullParams && !hideSensitive && (
+                <div className="fin-table__row">
+                  <span>Plazo contrato</span>
+                  <span>{m2.cpPlazo} meses</span>
+                </div>
+              )}
             </div>
-            {!hideSensitive && (
+            {canEditFullParams && (
               <div className="fin-kpi-line">
                 <span className="fin-kpi-tag fin-kpi-tag--green">
                   Ganancia / mes {fmt(m2.gananciaMensual)}
@@ -765,7 +866,7 @@ export function FinanceModules({
                 </span>
               </div>
             )}
-            {m2.warningVidaMenorPlazo && (
+            {m2.warningVidaMenorPlazo && canEditFullParams && (
               <div className="banner banner--warn mono" style={{ marginTop: 8 }}>
                 Vida útil &lt; plazo contrato: depreciación acumulada excede valor en el plazo.
               </div>
@@ -793,113 +894,128 @@ export function FinanceModules({
               </p>
             )}
             {!hideSensitive && (
-              <div className="fin-grid fin-grid--3">
-                <FinParam label="Vida útil LP (meses)" hint={HINT.lpVida}>
-                  <input
-                    type="number"
-                    min={1}
-                    className="form-input mono fin-input-lg"
-                    value={p.lpVida}
-                    disabled={paramLocked('lpVida')}
-                    onChange={(e) => patch({ lpVida: parseInt(e.target.value, 10) || 1 })}
-                  />
-                </FinParam>
-                <FinParam label="Plazo préstamo banco (meses)" hint={HINT.lpN}>
-                  <input
-                    type="number"
-                    min={1}
-                    className="form-input mono fin-input-lg"
-                    value={p.lpN}
-                    disabled={paramLocked('lpN')}
-                    onChange={(e) => patch({ lpN: parseInt(e.target.value, 10) || 1 })}
-                  />
-                </FinParam>
-                <FinParam label="Plazo contrato (meses)" hint={HINT.lpNContrato}>
-                  <input
-                    type="number"
-                    min={1}
-                    className="form-input mono fin-input-lg"
-                    value={p.lpNContrato}
-                    disabled={paramLocked('lpNContrato')}
-                    onChange={(e) => {
-                      const v = parseInt(e.target.value, 10) || 1;
-                      patch({ lpNContrato: Math.max(p.lpN || 24, v) });
-                    }}
-                  />
-                </FinParam>
-                <FinParam label="TEA banco %" hint={HINT.lpTeaBanco}>
-                  <input
-                    type="number"
-                    step="0.1"
-                    className="form-input mono fin-input-lg"
-                    value={p.lpTeaBanco}
-                    disabled={paramLocked('lpTeaBanco')}
-                    onChange={(e) => patch({ lpTeaBanco: parseFloat(e.target.value) || 0 })}
-                  />
-                </FinParam>
-                <FinParam label="Margen ZGROUP % (Cost-Plus)" hint={HINT.lpMargen}>
-                  <input
-                    type="number"
-                    step="0.5"
-                    min={-100}
-                    max={300}
-                    className="form-input mono fin-input-lg"
-                    value={p.lpMargen ?? 30}
-                    disabled={paramLocked('lpMargen')}
-                    onChange={(e) => patch({ lpMargen: parseFloat(e.target.value) || 0 })}
-                  />
-                </FinParam>
-                <FinParam label="Gtos. op. % anual" hint={HINT.lpOp}>
-                  <input
-                    type="number"
-                    step="0.5"
-                    className="form-input mono fin-input-lg"
-                    value={p.lpOp}
-                    disabled={paramLocked('lpOp')}
-                    onChange={(e) => patch({ lpOp: parseFloat(e.target.value) || 0 })}
-                  />
-                </FinParam>
-                <FinParam label="Gastos formalización USD" hint={HINT.lpForm}>
-                  <input
-                    type="number"
-                    step="1"
-                    className="form-input mono fin-input-lg"
-                    value={p.lpForm}
-                    disabled={paramLocked('lpForm')}
-                    onChange={(e) => patch({ lpForm: parseFloat(e.target.value) || 0 })}
-                  />
-                </FinParam>
-                <FinParam label="Renta post-préstamo % F1" hint={HINT.lpPostPct}>
-                  <input
-                    type="number"
-                    step="1"
-                    className="form-input mono fin-input-lg"
-                    value={p.lpPostPct}
-                    disabled={paramLocked('lpPostPct')}
-                    onChange={(e) => patch({ lpPostPct: parseFloat(e.target.value) || 0 })}
-                  />
-                </FinParam>
-                <FinParam label="Fondo reposición % anual" hint={HINT.lpFondoRep}>
-                  <input
-                    type="number"
-                    step="0.5"
-                    className="form-input mono fin-input-lg"
-                    value={p.lpFondoRep}
-                    disabled={paramLocked('lpFondoRep')}
-                    onChange={(e) => patch({ lpFondoRep: parseFloat(e.target.value) || 0 })}
-                  />
-                </FinParam>
+              <div className={`fin-grid ${canEditFullParams ? 'fin-grid--3' : 'fin-grid--2'}`}>
+                {!paramLocked('lpN') && (
+                  <FinParam label="Plazo préstamo / oferta (meses)" hint={HINT.lpN}>
+                    <select
+                      className="form-input mono fin-input-lg"
+                      value={lpPlazoSelectValue}
+                      onChange={(e) => patchLpPlazo(e.target.value)}
+                    >
+                      {LP_PLAZO_OPTIONS.map((m) => (
+                        <option key={m} value={m}>
+                          {m} meses
+                        </option>
+                      ))}
+                    </select>
+                  </FinParam>
+                )}
+                {canEditFullParams && (
+                  <>
+                    <FinParam label="Plazo contrato (meses)" hint={HINT.lpNContrato}>
+                      <input
+                        type="number"
+                        min={1}
+                        className="form-input mono fin-input-lg"
+                        value={p.lpNContrato}
+                        onChange={(e) => {
+                          const v = parseInt(e.target.value, 10) || 1;
+                          patch({ lpNContrato: Math.max(p.lpN || 24, v) });
+                        }}
+                      />
+                    </FinParam>
+                    <FinParam label="Vida útil LP (meses)" hint={HINT.lpVida}>
+                      <input
+                        type="number"
+                        min={1}
+                        className="form-input mono fin-input-lg"
+                        value={p.lpVida}
+                        onChange={(e) => patch({ lpVida: parseInt(e.target.value, 10) || 1 })}
+                      />
+                    </FinParam>
+                    <FinParam label="TEA banco %" hint={HINT.lpTeaBanco}>
+                      <input
+                        type="number"
+                        step="0.1"
+                        className="form-input mono fin-input-lg"
+                        value={p.lpTeaBanco}
+                        onChange={(e) => patch({ lpTeaBanco: parseFloat(e.target.value) || 0 })}
+                      />
+                    </FinParam>
+                    <FinParam label="Margen ZGROUP % (Cost-Plus)" hint={HINT.lpMargen}>
+                      <input
+                        type="number"
+                        step="0.5"
+                        min={-100}
+                        max={300}
+                        className="form-input mono fin-input-lg"
+                        value={p.lpMargen ?? 30}
+                        onChange={(e) => patch({ lpMargen: parseFloat(e.target.value) || 0 })}
+                      />
+                    </FinParam>
+                    <FinParam label="Gtos. op. % anual" hint={HINT.lpOp}>
+                      <input
+                        type="number"
+                        step="0.5"
+                        className="form-input mono fin-input-lg"
+                        value={p.lpOp}
+                        onChange={(e) => patch({ lpOp: parseFloat(e.target.value) || 0 })}
+                      />
+                    </FinParam>
+                    <FinParam label="Gastos formalización USD" hint={HINT.lpForm}>
+                      <input
+                        type="number"
+                        step="1"
+                        className="form-input mono fin-input-lg"
+                        value={p.lpForm}
+                        onChange={(e) => patch({ lpForm: parseFloat(e.target.value) || 0 })}
+                      />
+                    </FinParam>
+                    <FinParam label="Renta post-préstamo % F1" hint={HINT.lpPostPct}>
+                      <input
+                        type="number"
+                        step="1"
+                        className="form-input mono fin-input-lg"
+                        value={p.lpPostPct}
+                        onChange={(e) => patch({ lpPostPct: parseFloat(e.target.value) || 0 })}
+                      />
+                    </FinParam>
+                    <FinParam label="Fondo reposición % anual" hint={HINT.lpFondoRep}>
+                      <input
+                        type="number"
+                        step="0.5"
+                        className="form-input mono fin-input-lg"
+                        value={p.lpFondoRep}
+                        onChange={(e) => patch({ lpFondoRep: parseFloat(e.target.value) || 0 })}
+                      />
+                    </FinParam>
+                  </>
+                )}
               </div>
             )}
-            {m3.lpMargenNegativo && !hideSensitive && (
+            {canEditFullParams && (
+              <LpVariantsEditor
+                params={p}
+                disabled={hideSensitive}
+                onChange={(next) => patch(next)}
+              />
+            )}
+            {m3.lpVariantId && !hideSensitive && (
+              <div className="banner banner--ok mono" style={{ marginTop: 8 }}>
+                Cálculo con variante LP
+                {m3.lpVariantLabel ? ` «${m3.lpVariantLabel}»` : ''} (plazo {m3.lpNPrestamo}m)
+              </div>
+            )}
+            {m3.lpMargenNegativo && canEditFullParams && (
               <div className="banner banner--err mono">
                 Margen Cost-Plus negativo: la renta F1 queda por debajo del costo base. Revise el porcentaje.
               </div>
             )}
-            {!hideSensitive && (
+            {canEditFullParams && (
               <p className="mono fin-costplus-note" style={{ fontSize: 11, color: 'var(--amber)', lineHeight: 1.5, marginTop: 4 }}>
                 Cost-Plus: renta = (cuota banco + gtos. op.) × (1 + margen%). A mayor plazo bancario, la cuota baja y la
-                renta baja; el spread en $ es margen% sobre el costo base.
+                renta baja; el spread en $ es margen% sobre el costo base. Los params base aplican si no hay variante
+                para el plazo elegido.
               </p>
             )}
             <div className="fin-timeline mono">
@@ -925,51 +1041,59 @@ export function FinanceModules({
             </div>
             {!hideSensitive && (
               <div className="fin-table mono fin-table--xl">
-                <div className="fin-table__row">
-                  <span>Cuota banco</span>
-                  <span>{fmt(m3.cuotaBanco)}</span>
-                </div>
-                <div className="fin-table__row">
-                  <span>Gtos. op. (/mes, sobre venta)</span>
-                  <span>{fmt(m3.lpGop)}</span>
-                </div>
-                <div className="fin-table__row">
-                  <span>Costo base (Banco + GtosOp)</span>
-                  <span>{fmt(m3.costoBase)}</span>
-                </div>
-                <div className="fin-table__row">
-                  <span>
-                    Util. F1 / mes (margen {m3.lpMargenPct}%)
-                  </span>
-                  <span>{fmt(m3.lpSpread)}</span>
-                </div>
+                {canEditFullParams && (
+                  <>
+                    <div className="fin-table__row">
+                      <span>Cuota banco</span>
+                      <span>{fmt(m3.cuotaBanco)}</span>
+                    </div>
+                    <div className="fin-table__row">
+                      <span>Gtos. op. (/mes, sobre venta)</span>
+                      <span>{fmt(m3.lpGop)}</span>
+                    </div>
+                    <div className="fin-table__row">
+                      <span>Costo base (Banco + GtosOp)</span>
+                      <span>{fmt(m3.costoBase)}</span>
+                    </div>
+                    <div className="fin-table__row">
+                      <span>Util. F1 / mes (margen {m3.lpMargenPct}%)</span>
+                      <span>{fmt(m3.lpSpread)}</span>
+                    </div>
+                  </>
+                )}
                 <div className="fin-table__row fin-table__row--hi">
                   <span>Renta F1 (cliente)</span>
                   <span>{fmt(m3.lpRentaF1)}/mes</span>
                 </div>
-                <div className="fin-table__row">
-                  <span>Renta F2</span>
-                  <span>{fmt(m3.lpRentaF2)}/mes</span>
-                </div>
-                <div className="fin-table__row">
-                  <span>Util. F1 / mes</span>
-                  <span>{fmt(m3.lpGanF1)}</span>
-                </div>
-                <div className="fin-table__row">
-                  <span>Util. F2 / mes</span>
-                  <span>{fmt(m3.lpGanF2)}</span>
-                </div>
-                <div className="fin-table__row">
-                  <span>Total ciclo utilidad</span>
-                  <span>{fmt(m3.lpTotalCiclo)}</span>
-                </div>
-                <div className="fin-table__row">
-                  <span>PE formalización</span>
-                  <span>{m3.lpPEDisplay}</span>
-                </div>
+                {m3.lpNF2 > 0 && (
+                  <div className="fin-table__row fin-table__row--hi">
+                    <span>Renta F2 (cliente)</span>
+                    <span>{fmt(m3.lpRentaF2)}/mes</span>
+                  </div>
+                )}
+                {canEditFullParams && (
+                  <>
+                    <div className="fin-table__row">
+                      <span>Util. F1 / mes</span>
+                      <span>{fmt(m3.lpGanF1)}</span>
+                    </div>
+                    <div className="fin-table__row">
+                      <span>Util. F2 / mes</span>
+                      <span>{fmt(m3.lpGanF2)}</span>
+                    </div>
+                    <div className="fin-table__row">
+                      <span>Total ciclo utilidad</span>
+                      <span>{fmt(m3.lpTotalCiclo)}</span>
+                    </div>
+                    <div className="fin-table__row">
+                      <span>PE formalización</span>
+                      <span>{m3.lpPEDisplay}</span>
+                    </div>
+                  </>
+                )}
               </div>
             )}
-            {!hideSensitive && m3.phase1Detail && (
+            {canEditFullParams && m3.phase1Detail && (
               <div className="fin-phase-block mono" style={{ marginTop: 12 }}>
                 <p className="fin-phase-block__title">Detalle Fase 1</p>
                 <div className="fin-table fin-table--xl">
@@ -1004,7 +1128,7 @@ export function FinanceModules({
                 </div>
               </div>
             )}
-            {!hideSensitive && m3.phase2Detail && m3.lpNF2 > 0 && (
+            {canEditFullParams && m3.phase2Detail && m3.lpNF2 > 0 && (
               <div className="fin-phase-block mono" style={{ marginTop: 12 }}>
                 <p className="fin-phase-block__title">Detalle Fase 2</p>
                 <div className="fin-table fin-table--xl">
@@ -1043,7 +1167,7 @@ export function FinanceModules({
                 </div>
               </div>
             )}
-            {!hideSensitive && (
+            {canEditFullParams && (
               <div className="fin-table mono fin-table--xl" style={{ marginTop: 10 }}>
                 <div className="fin-table__row fin-table__row--hi">
                   <span>Utilidad total proyecto (F1+F2)</span>
@@ -1051,13 +1175,13 @@ export function FinanceModules({
                 </div>
               </div>
             )}
-            {m3.activarFondoReposicion && !hideSensitive && (
+            {m3.activarFondoReposicion && canEditFullParams && (
               <div className="banner banner--warn mono" style={{ marginTop: 8 }}>
                 Contrato ({m3.lpNContrato}m) &gt; 80% de vida útil ({m3.contratoUmbralMeses}m): se activa fondo de
                 reposición {m3.lpFondoRepPct}% anual ≈ {fmt(m3.lpFondoMensual)}/mes sobre activo.
               </div>
             )}
-            {!hideSensitive && (
+            {canEditFullParams && (
               <button
                 type="button"
                 className="btn btn-ghost mono"
@@ -1067,7 +1191,7 @@ export function FinanceModules({
                 {showAmort ? '▲ Ocultar' : '▼'} Tabla amortización banco
               </button>
             )}
-            {showAmort && !hideSensitive && (
+            {showAmort && canEditFullParams && (
               <div className="fin-amort-wrap">
                 <table className="data-table fin-amort">
                   <thead>
@@ -1251,17 +1375,17 @@ export function FinanceModules({
         )}
       </ModSection>
 
-      <ModSection
-        modId="m5"
-        badgeNum="5"
-        tone="panel"
-        title="PANEL GERENCIAL"
-        titleExtra="CP vs LP"
-        headerRight={m5.lpMasBaratoCliente ? 'LP ref. favorable' : 'Comparar'}
-        open={open.m5}
-        onToggle={toggle}
-      >
-        {!hideSensitive && (
+      {canEditFullParams && (
+        <ModSection
+          modId="m5"
+          badgeNum="5"
+          tone="panel"
+          title="PANEL GERENCIAL"
+          titleExtra="CP vs LP"
+          headerRight={m5.lpMasBaratoCliente ? 'LP ref. favorable' : 'Comparar'}
+          open={open.m5}
+          onToggle={toggle}
+        >
           <div className="fin-grid fin-grid--3" style={{ marginBottom: 12 }}>
             <FinParam label="Horizonte comparativo (meses)" hint={HINT.cmpPeriod}>
               <input
@@ -1270,63 +1394,54 @@ export function FinanceModules({
                 max={120}
                 className="form-input mono fin-input-lg"
                 value={p.cmpPeriod ?? 24}
-                disabled={paramLocked('cmpPeriod')}
                 onChange={(e) =>
                   patch({ cmpPeriod: Math.min(120, Math.max(1, parseInt(e.target.value, 10) || 24)) })
                 }
               />
             </FinParam>
           </div>
-        )}
-        <div className="fin-table mono fin-table--xl" style={{ marginBottom: 12 }}>
-          <div className="fin-table__row">
-            <span>Horizonte</span>
-            <span>
-              {m5.cmpPeriod} meses
-            </span>
+          <div className="fin-table mono fin-table--xl" style={{ marginBottom: 12 }}>
+            <div className="fin-table__row">
+              <span>Horizonte</span>
+              <span>{m5.cmpPeriod} meses</span>
+            </div>
+            <div className="fin-table__row">
+              <span>Renta al cliente (ref.) · CP</span>
+              <span>{fmt(m5.cpRenta)}/mes</span>
+            </div>
+            <div className="fin-table__row">
+              <span>Renta Fase 1 · LP</span>
+              <span>{fmt(m5.lpRentaF1)}/mes</span>
+            </div>
+            <div className="fin-table__row fin-table__row--hi">
+              <span>Utilidad acum. en periodo · CP</span>
+              <span>{fmt(m5.cpTotPeriodo)}</span>
+            </div>
+            <div className="fin-table__row fin-table__row--hi">
+              <span>Utilidad acum. en periodo · LP</span>
+              <span>{fmt(m5.lpTotPeriodo)}</span>
+            </div>
+            <div className="fin-table__row">
+              <span>Ganancia proyectada contrato CP ({m2.cpPlazo}m)</span>
+              <span>{fmt(m5.cpGananciaContrato)}</span>
+            </div>
+            <div className="fin-table__row">
+              <span>Utilidad total ciclo LP</span>
+              <span>{fmt(m5.lpUtilidadFinProyecto)}</span>
+            </div>
+            <div className="fin-table__row">
+              <span>Residual activos · fin CP</span>
+              <span>{fmt(m5.cpResidualActivos)}</span>
+            </div>
+            <div className="fin-table__row">
+              <span>Residual activos · fin F1 LP</span>
+              <span>{fmt(m5.lpResidualActivosF1)}</span>
+            </div>
+            <div className="fin-table__row">
+              <span>Residual activos · fin proyecto LP</span>
+              <span>{fmt(m5.lpResidualActivosFin)}</span>
+            </div>
           </div>
-          <div className="fin-table__row">
-            <span>Renta al cliente (ref.) · CP</span>
-            <span>{fmt(m5.cpRenta)}/mes</span>
-          </div>
-          <div className="fin-table__row">
-            <span>Renta Fase 1 · LP</span>
-            <span>{fmt(m5.lpRentaF1)}/mes</span>
-          </div>
-          {!hideSensitive && (
-            <>
-              <div className="fin-table__row fin-table__row--hi">
-                <span>Utilidad acum. en periodo · CP</span>
-                <span>{fmt(m5.cpTotPeriodo)}</span>
-              </div>
-              <div className="fin-table__row fin-table__row--hi">
-                <span>Utilidad acum. en periodo · LP</span>
-                <span>{fmt(m5.lpTotPeriodo)}</span>
-              </div>
-              <div className="fin-table__row">
-                <span>Ganancia proyectada contrato CP ({m2.cpPlazo}m)</span>
-                <span>{fmt(m5.cpGananciaContrato)}</span>
-              </div>
-              <div className="fin-table__row">
-                <span>Utilidad total ciclo LP</span>
-                <span>{fmt(m5.lpUtilidadFinProyecto)}</span>
-              </div>
-              <div className="fin-table__row">
-                <span>Residual activos · fin CP</span>
-                <span>{fmt(m5.cpResidualActivos)}</span>
-              </div>
-              <div className="fin-table__row">
-                <span>Residual activos · fin F1 LP</span>
-                <span>{fmt(m5.lpResidualActivosF1)}</span>
-              </div>
-              <div className="fin-table__row">
-                <span>Residual activos · fin proyecto LP</span>
-                <span>{fmt(m5.lpResidualActivosFin)}</span>
-              </div>
-            </>
-          )}
-        </div>
-        {!hideSensitive && (
           <div
             className="banner mono"
             style={{ marginBottom: 8, borderLeft: '3px solid var(--cyan)' }}
@@ -1334,19 +1449,12 @@ export function FinanceModules({
             <strong>Veredicto</strong>
             <div style={{ marginTop: 6, whiteSpace: 'pre-wrap' }}>{m5.veredicto}</div>
           </div>
-        )}
-        {hideSensitive && (
-          <p className="muted mono" style={{ fontSize: 11 }}>
-            Opciones referenciales: CP {fmt(m5.cpRenta)}/mes · LP F1 {fmt(m5.lpRentaF1)}/mes.
-            Detalle gerencial reservado al equipo comercial.
-          </p>
-        )}
-        {!hideSensitive && (
           <p className="muted mono" style={{ fontSize: 10, marginTop: 8 }}>
-            Esta vista coincide con la sección «Panel gerencial (M5)» del PDF Gerencia al exportar.
+            Solo ADMIN / SUPERUSER. Coincide con el bloque M5 del PDF Gerencia.
           </p>
-        )}
-      </ModSection>
+        </ModSection>
+      )}
+      {saveBar}
     </div>
   );
 }

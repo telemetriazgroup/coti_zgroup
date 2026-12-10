@@ -3,10 +3,15 @@ import { useAuth } from '../context/AuthContext';
 import { api } from '../lib/api';
 
 const ROLE_HINT = {
-  ADMIN: 'Ve y administra según alcance de administrador.',
-  SEMIADMIN: 'Proyectos propios, de su equipo comercial y pares de su grupo. Catálogo en solo lectura (filtro). Finanzas: M1 y plazos.',
-  COMERCIAL: 'Solo sus proyectos (propios o compartidos) y catálogo en lectura.',
-  VIEWER: 'Solo lectura del proyecto asignado.',
+  ADMIN:
+    'Acceso total: catálogo, params financieros, M1–M5 (panel gerencial) y PDF Gerencia + Cliente.',
+  SUPERUSER:
+    'Igual que ADMIN en finanzas (M1–M5 y PDF Gerencia). Además virtualiza usuarios y herramientas de superusuario.',
+  SEMIADMIN:
+    'Proyectos de su equipo/grupo. Finanzas (si tiene permiso): M1–M4; en CP/LP solo edita el plazo. Sin panel M5 ni PDF Gerencia (sí PDF Cliente).',
+  COMERCIAL:
+    'Sus proyectos. Solo módulos financieros autorizados (montos/plazos). En CP/LP solo el plazo. Sin M5 ni PDF Gerencia.',
+  VIEWER: 'Solo lectura del proyecto asignado; sin editar finanzas ni exportar.',
 };
 
 function displayName(row) {

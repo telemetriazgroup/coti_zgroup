@@ -1,4 +1,5 @@
-import React, { useEffect, useId, useMemo, useState, Fragment } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useState, Fragment } from 'react';
+import { api } from '../lib/api';
 import { CatalogDependencyAddModal } from './CatalogDependencyAddModal';
 import { Modal } from './Modal';
 import { SearchableSelect } from './SearchableSelect';
@@ -28,6 +29,65 @@ function kitBaseFromTemplate(template) {
   return desc;
 }
 
+/** Cabecera de bloque anidado: código + descripción del PF (como se ve la opción en un grupo). */
+function nestedGroupLabel(codigo, descripcion) {
+  const code = String(codigo || '').trim();
+  const desc = String(descripcion || '').trim();
+  if (code && desc) return `Anidado — ${code} — ${desc}`;
+  return `Anidado — ${code || desc || 'PF'}`;
+}
+
+function enrichLineFromCatalog(line, catalogItems) {
+  if (!line) return line;
+  const hit = (catalogItems || []).find((it) => it.id === line.catalogItemId);
+  if (!hit) return line;
+  return {
+    ...line,
+    codigo: line.codigo || hit.codigo || '',
+    descripcion: line.descripcion || hit.descripcion || '',
+    unidad: line.unidad || hit.unidad || 'UND',
+    tipo: line.tipo || hit.tipo || 'ACTIVO',
+    installFormsEnabled:
+      line.installFormsEnabled === true || hit.installFormsEnabled === true,
+  };
+}
+
+function installGroupKey(parentId) {
+  return `install:${parentId}`;
+}
+
+/**
+ * Sort del bloque Forma: nunca el mismo entero que el grupo del padre (p.ej. Anidado),
+ * si no las deps se intercalan por código y el encabezado «Forma …» se parte en 2+.
+ * Al cambiar ISO↔MARCO se reutiliza el sort ya asignado al bloque install.
+ */
+function resolveInstallFormGroupSort(parentLine, allLines, gKey) {
+  const parentSort = Number(parentLine?.componentGroupSort) || 0;
+  const existing = (allLines || []).find((l) => (l.componentGroupKey || '') === gKey);
+  const existingSort = existing != null ? Number(existing.componentGroupSort) : NaN;
+  // Conservar sort del bloque Forma si ya está separado del Anidado/padre.
+  if (Number.isFinite(existingSort) && existingSort > 0 && existingSort !== parentSort) {
+    return existingSort;
+  }
+  return parentSort + 0.5;
+}
+
+/** Misma clave de grupo contigua; luego código. Evita sectores Forma duplicados. */
+function sortKitModalLines(list) {
+  return [...(list || [])].sort((a, b) => {
+    const ga = Number(a.componentGroupSort) || 0;
+    const gb = Number(b.componentGroupSort) || 0;
+    if (ga !== gb) return ga - gb;
+    const ka = String(a.componentGroupKey || '');
+    const kb = String(b.componentGroupKey || '');
+    if (ka !== kb) return ka.localeCompare(kb);
+    return String(a.codigo || '').localeCompare(String(b.codigo || ''), 'es', { numeric: true });
+  });
+}
+
+/** Un solo bloque «Telemetría» en el modal (mismo sort para todas las líneas TEL). */
+const TELEMETRY_GROUP_SORT = 1000;
+
 /** Modal al agregar o editar producto final (KIT) en presupuesto. */
 export function KitInstanceModal({
   open,
@@ -51,28 +111,125 @@ export function KitInstanceModal({
   const [extraAddBusy, setExtraAddBusy] = useState(false);
   const [pendingExtraDep, setPendingExtraDep] = useState(null);
   const [telemetryOn, setTelemetryOn] = useState(false);
-  const [telItemId, setTelItemId] = useState('');
   const [telBusy, setTelBusy] = useState(false);
+  /** Panel configurador plantilla telemetría (alta o editar). */
+  const [telConfigOpen, setTelConfigOpen] = useState(false);
+  const [telTemplate, setTelTemplate] = useState(null);
+  /** optionGroupKey → catalogItemId elegido */
+  const [telSelections, setTelSelections] = useState({});
   const [nestedPick, setNestedPick] = useState(null); // { parentKey, parentLine, nestedTemplate }
   const [nestedBusy, setNestedBusy] = useState(false);
   /** Alta: confirmar si se aceptan opciones predeterminadas de PF anidados o se modifican. */
   const [nestedDefaultsAsk, setNestedDefaultsAsk] = useState(false);
+  /** catalogItemId → { forms, selectedFormId } cache para opciones con formas */
+  const [installFormMeta, setInstallFormMeta] = useState({});
   /** Único por instancia: el footer usa form=… y dos modales abiertos no pueden compartir el mismo id. */
   const formId = useId();
 
   const kitBase = useMemo(() => kitBaseFromTemplate(template), [template]);
   const isBuilder = String(template?.kitConfigMode || 'LEGACY').toUpperCase() === 'BUILDER';
 
+  /** Sustituye un PF anidado opaco por hojas con defaults (sin abrir modal). */
+  const expandOpaqueNestedLine = useCallback(
+    async (parentLine, parentKey, list) => {
+      if (!fetchKitTemplate || !parentLine?.catalogItemId) return list;
+      const rootKitId = template?.rootKitId || template?.catalogItemId || null;
+      const raw = await fetchKitTemplate(parentLine.catalogItemId, Number(parentLine.qty) || 1, {
+        expandNested: true,
+        rootKitId,
+      });
+      const nestedLines = (raw?.lines || []).filter(
+        (l) => l.included !== false && l.isNestedKit !== true
+      );
+      if (!nestedLines.length) return list;
+      const groupKey = `nested:${parentLine.catalogItemId}`;
+      const parentCodigo = parentLine.codigo || raw.codigo || '';
+      const parentDesc = parentLine.descripcion || raw.descripcion || raw.kitBaseDesc || '';
+      const groupLabel = nestedGroupLabel(parentCodigo, parentDesc);
+      const groupSort =
+        Number(parentLine.componentGroupSort) ||
+        list.reduce((m, l) => Math.max(m, Number(l.componentGroupSort) || 0), 0) + 1;
+      const without = list.filter((l, i) => {
+        const key =
+          l.lineId != null
+            ? `id:${l.lineId}`
+            : `${l.catalogItemId}::${l.componentGroupKey || 'template'}::${l.componentGroupSort ?? 0}::${i}`;
+        if (parentKey != null && key === parentKey) return false;
+        if ((l.componentGroupKey || '') === groupKey) return false;
+        if (l.catalogItemId === parentLine.catalogItemId && l.isNestedKit) return false;
+        return true;
+      });
+      const expanded = nestedLines.map((l) => {
+        const enriched = enrichLineFromCatalog(l, catalogItems);
+        return {
+          catalogItemId: enriched.catalogItemId,
+          codigo: enriched.codigo || '',
+          descripcion: enriched.descripcion || '',
+          unidad: enriched.unidad || 'UND',
+          tipo: enriched.tipo || 'ACTIVO',
+          unitPrice: Number(enriched.unitPrice) || 0,
+          qty: Number(enriched.qty) || 1,
+          included: true,
+          fromTemplate: true,
+          fromDefault: true,
+          nestedDefault: true,
+          depRole: parentLine.depRole || 'OPTION',
+          optionGroupKey: parentLine.optionGroupKey || null,
+          optionGroupLabel: parentLine.optionGroupLabel || null,
+          isNestedKit: false,
+          nestedConfigured: true,
+          nestedParentId: parentLine.catalogItemId,
+          nestedParentCodigo: parentCodigo || null,
+          nestedParentDescripcion: parentDesc || null,
+          componentGroupKey: groupKey,
+          componentGroupLabel: groupLabel,
+          componentGroupSort: groupSort,
+        };
+      });
+      return sortKitModalLines([...without, ...expanded]);
+    },
+    [fetchKitTemplate, template?.rootKitId, template?.catalogItemId, catalogItems]
+  );
+
   useEffect(() => {
     if (open && template) {
-      const initLines = [...(template.lines || [])]
-        .map((l) => ({ ...l }))
-        .sort((a, b) => {
-          const ga = Number(a.componentGroupSort) || 0;
-          const gb = Number(b.componentGroupSort) || 0;
-          if (ga !== gb) return ga - gb;
-          return String(a.codigo || '').localeCompare(String(b.codigo || ''), 'es', { numeric: true });
-        });
+      const mapped = [...(template.lines || [])].map((l) => {
+        const enriched = enrichLineFromCatalog({ ...l }, catalogItems);
+        const gKey = String(enriched.componentGroupKey || '');
+        if (gKey === 'telemetry') {
+          enriched.componentGroupKey = 'telemetry';
+          enriched.componentGroupLabel = enriched.componentGroupLabel || 'Telemetría';
+          enriched.componentGroupSort = TELEMETRY_GROUP_SORT;
+        } else if (gKey.startsWith('nested:')) {
+          const parentId = enriched.nestedParentId || gKey.slice('nested:'.length);
+          const cat = (catalogItems || []).find((it) => it.id === parentId);
+          const code = enriched.nestedParentCodigo || cat?.codigo || '';
+          const desc = enriched.nestedParentDescripcion || cat?.descripcion || '';
+          if (code || desc) {
+            enriched.nestedParentCodigo = code || enriched.nestedParentCodigo || null;
+            enriched.nestedParentDescripcion = desc || enriched.nestedParentDescripcion || null;
+            enriched.componentGroupLabel = nestedGroupLabel(code, desc);
+          }
+        }
+        return enriched;
+      });
+      // Forma: si compartía sort con Anidado, se intercalaba por código → 2 encabezados.
+      const initLines = sortKitModalLines(
+        mapped.map((l) => {
+          const gKey = String(l.componentGroupKey || '');
+          if (!gKey.startsWith('install:')) return l;
+          const parentId = l.installParentId || gKey.slice('install:'.length);
+          const parent = mapped.find(
+            (p) => p.catalogItemId === parentId && !p.installParentId
+          );
+          const parentSort = Number(parent?.componentGroupSort) || 0;
+          const own = Number(l.componentGroupSort) || 0;
+          if (own === parentSort) {
+            return { ...l, componentGroupSort: parentSort + 0.5 };
+          }
+          return l;
+        })
+      );
       setLines(initLines);
       const initLabel =
         (editMode ? template.instanceLabel : suggestedLabel) || suggestedLabel || 'ZONA 1';
@@ -82,16 +239,145 @@ export function KitInstanceModal({
       setDiscountPct(Number(template.discountPct) > 0 ? Number(template.discountPct) : 0);
       const seeded = (template.lines || []).some((l) => l.componentGroupKey === 'telemetry');
       setTelemetryOn(template.telemetryEnabled === true || seeded);
-      setTelItemId('');
+      setTelConfigOpen(false);
+      setTelTemplate(null);
+      setTelSelections({});
+      setInstallFormMeta({});
       setPickErr(null);
       const hasNestedDefaults =
         template.nestedDefaultsApplied === true ||
         initLines.some((l) => l.nestedDefault === true);
-      setNestedDefaultsAsk(!editMode && hasNestedDefaults);
+      // En Cambiar anidado ya hay selección previa: no insistir con el banner de defaults
+      setNestedDefaultsAsk(
+        !editMode && hasNestedDefaults && template.suppressNestedDefaultsAsk !== true
+      );
+
+      // PF anidados opacos → expandir con defaults (no exigir «Configurar» para guardar)
+      const opaque = initLines.filter(
+        (l) => l.isNestedKit && l.included !== false && l.nestedConfigured !== true
+      );
+      // Opciones/fijos con formas: aplicar forma predeterminada si aún no hay deps de forma
+      const needsForm = initLines.filter(
+        (l) =>
+          l.installFormsEnabled &&
+          l.included !== false &&
+          !l.installParentId &&
+          !l.isNestedKit &&
+          !initLines.some(
+            (x) =>
+              x.installParentId === l.catalogItemId ||
+              (x.componentGroupKey || '') === `install:${l.catalogItemId}`
+          )
+      );
+      if ((opaque.length && fetchKitTemplate) || (needsForm.length && fetchDependencyBundle)) {
+        let cancelled = false;
+        setNestedBusy(true);
+        (async () => {
+          try {
+            let next = initLines;
+            for (const parent of opaque) {
+              if (cancelled) return;
+              const gKey = `nested:${parent.catalogItemId}`;
+              const alreadyExpanded = next.some(
+                (l) => (l.componentGroupKey || '') === gKey && l.isNestedKit !== true
+              );
+              if (alreadyExpanded) {
+                next = next.filter(
+                  (l) => !(l.catalogItemId === parent.catalogItemId && l.isNestedKit)
+                );
+                continue;
+              }
+              next = await expandOpaqueNestedLine(parent, null, next);
+            }
+            for (const parent of needsForm) {
+              if (cancelled) return;
+              const formId =
+                parent.installFormId ||
+                parent.childInstallFormId ||
+                (await ensureInstallFormsMeta(parent))?.selectedFormId;
+              if (formId) {
+                // applyInstallFormForParent usa setLines; aquí expandimos sobre `next`
+                const bundle = await fetchDependencyBundle(parent.catalogItemId, Number(parent.qty) || 1, {
+                  formId,
+                  rootKitId: template?.rootKitId || template?.catalogItemId,
+                });
+                const gKey = installGroupKey(parent.catalogItemId);
+                const formCode = bundle.selectedFormCode || '';
+                const groupSort = resolveInstallFormGroupSort(parent, next, gKey);
+                const deps = (bundle.lines || [])
+                  .filter((l) => !l.isMain)
+                  .map((l) => ({
+                    catalogItemId: l.catalogItemId,
+                    codigo: l.codigo,
+                    descripcion: l.descripcion,
+                    unidad: l.unidad,
+                    tipo: l.tipo,
+                    unitPrice: l.unitPrice,
+                    qty: l.qty,
+                    qtyPerMain: l.qtyPerMain,
+                    included: true,
+                    fromTemplate: true,
+                    installParentId: parent.catalogItemId,
+                    installFormId: formId,
+                    componentGroupKey: gKey,
+                    componentGroupLabel: `Forma ${formCode} — ${parent.codigo || ''}`,
+                    componentGroupSort: groupSort,
+                  }));
+                next = sortKitModalLines(
+                  next
+                    .filter(
+                      (l) =>
+                        (l.componentGroupKey || '') !== gKey &&
+                        l.installParentId !== parent.catalogItemId
+                    )
+                    .map((l) =>
+                      l.catalogItemId === parent.catalogItemId && !l.installParentId
+                        ? {
+                            ...l,
+                            included: true,
+                            installFormId: formId,
+                            installFormsEnabled: true,
+                          }
+                        : l
+                    )
+                    .concat(deps)
+                );
+                setInstallFormMeta((prev) => ({
+                  ...prev,
+                  [parent.catalogItemId]: {
+                    forms: bundle.forms || prev[parent.catalogItemId]?.forms || [],
+                    selectedFormId: formId,
+                    formCode: bundle.selectedFormCode,
+                    formLabel: bundle.selectedFormLabel,
+                  },
+                }));
+              }
+            }
+            if (!cancelled) setLines(next);
+          } catch {
+            /* el usuario puede Configurar manualmente */
+          } finally {
+            if (!cancelled) setNestedBusy(false);
+          }
+        })();
+        return () => {
+          cancelled = true;
+        };
+      }
     } else {
       setNestedDefaultsAsk(false);
     }
-  }, [open, template, suggestedLabel, editMode, kitBase]);
+  }, [
+    open,
+    template,
+    suggestedLabel,
+    editMode,
+    kitBase,
+    fetchKitTemplate,
+    fetchDependencyBundle,
+    expandOpaqueNestedLine,
+    catalogItems,
+  ]);
 
   useEffect(() => {
     if (!open || !template) return;
@@ -133,16 +419,31 @@ export function KitInstanceModal({
       }));
   }, [catalogItems, lines, template?.catalogItemId]);
 
-  const telemetryOptions = useMemo(() => {
-    return (catalogItems || [])
-      .filter((it) => it.active !== false && it.released !== false && it.id !== template?.catalogItemId)
-      .filter((it) => it.isTelemetry === true || it.telemetryEligible === true || it.isKit === true)
-      .map((it) => ({
-        value: it.id,
-        label: `${it.codigo} — ${it.descripcion}${it.isKit ? ' (kit)' : ''}`,
-        searchText: [it.codigo, it.descripcion, it.categoryNombre].filter(Boolean).join(' '),
-      }));
-  }, [catalogItems, template?.catalogItemId]);
+  const eligibleById = useMemo(() => {
+    const m = new Map();
+    for (const it of catalogItems || []) {
+      if (it.telemetryEligible === true) m.set(it.id, true);
+    }
+    return m;
+  }, [catalogItems]);
+
+  const equivalentTelemetryQty = useMemo(() => {
+    let n = 0;
+    for (const l of lines) {
+      if (l.included === false) continue;
+      if ((l.componentGroupKey || '') === 'telemetry') continue;
+      if (l.isNestedKit === true) continue;
+      if (!eligibleById.get(l.catalogItemId)) continue;
+      const q = Number(l.qty);
+      if (Number.isFinite(q) && q > 0) n += q;
+    }
+    return Math.round(n * 1000) / 1000;
+  }, [lines, eligibleById]);
+
+  const hasTelemetryBlock = useMemo(
+    () => lines.some((l) => (l.componentGroupKey || '') === 'telemetry' && l.included !== false),
+    [lines]
+  );
 
   if (!open || !template) return null;
 
@@ -179,7 +480,12 @@ export function KitInstanceModal({
         }
       }
     }
-    return { ...nestedTemplate, lines, expandNestedDefaults: false };
+    return {
+      ...nestedTemplate,
+      lines,
+      expandNestedDefaults: false,
+      suppressNestedDefaultsAsk: true,
+    };
   }
 
   async function openNestedConfig(parentLine, parentKey, { hydrateFromLines = true } = {}) {
@@ -191,8 +497,10 @@ export function KitInstanceModal({
     setPickErr(null);
     try {
       const rootKitId = template?.rootKitId || template?.catalogItemId || null;
+      // Expandir defaults de PF anidados internos (p.ej. PF-0010 dentro de PF-0025)
+      // para no forzar «Configurar» si el usuario solo quiere ajustar opciones del padre.
       const raw = await fetchKitTemplate(parentLine.catalogItemId, Number(parentLine.qty) || 1, {
-        expandNested: false,
+        expandNested: true,
         rootKitId,
       });
       if (!raw?.lines?.length) {
@@ -202,6 +510,8 @@ export function KitInstanceModal({
       let nestedTemplate = {
         ...raw,
         rootKitId: raw.rootKitId || rootKitId,
+        // Al abrir desde Cambiar/Configurar, mantener selección existente sin banner
+        suppressNestedDefaultsAsk: true,
       };
       if (hydrateFromLines) {
         const gKey = nestedGroupKey(parentLine.catalogItemId);
@@ -222,10 +532,24 @@ export function KitInstanceModal({
     const sample = lines.find(
       (l) => l.nestedParentId === nestedParentId || (l.componentGroupKey || '') === nestedGroupKey(nestedParentId)
     );
+    const cat = (catalogItems || []).find((it) => it.id === nestedParentId);
+    const fromLabel = String(sample?.componentGroupLabel || '').replace(/^Anidado — /, '');
+    // "PF-0025 — DESC" o solo "PF-0025"
+    const labelParts = fromLabel.split(/\s+—\s+/);
+    const codigo =
+      sample?.nestedParentCodigo ||
+      cat?.codigo ||
+      labelParts[0] ||
+      '';
+    const descripcion =
+      sample?.nestedParentDescripcion ||
+      cat?.descripcion ||
+      (labelParts.length > 1 ? labelParts.slice(1).join(' — ') : '') ||
+      '';
     const parentLine = {
       catalogItemId: nestedParentId,
-      codigo: sample?.nestedParentCodigo || sample?.componentGroupLabel?.replace(/^Anidado — /, '') || '',
-      descripcion: sample?.componentGroupLabel || '',
+      codigo,
+      descripcion,
       qty: 1,
       depRole: sample?.depRole || 'FIXED',
       optionGroupKey: sample?.optionGroupKey || null,
@@ -258,14 +582,17 @@ export function KitInstanceModal({
 
   function applyNestedSelection(payload) {
     if (!nestedPick) return;
-    const { parentKey, parentLine } = nestedPick;
+    const { parentKey, parentLine, nestedTemplate } = nestedPick;
     const nestedLines = (payload.lines || []).filter((l) => l.included !== false);
     if (!nestedLines.length) {
       setPickErr('Seleccione al menos un componente del producto final anidado.');
       return;
     }
     const groupKey = nestedGroupKey(parentLine.catalogItemId);
-    const groupLabel = `Anidado — ${parentLine.codigo || parentLine.descripcion || 'PF'}`;
+    const parentCodigo = parentLine.codigo || nestedTemplate?.codigo || '';
+    const parentDesc =
+      parentLine.descripcion || nestedTemplate?.descripcion || nestedTemplate?.kitBaseDesc || '';
+    const groupLabel = nestedGroupLabel(parentCodigo, parentDesc);
     const groupSort = Number(parentLine.componentGroupSort) || maxGroupSort(lines) + 1;
     setLines((prev) => {
       const withoutParentAndOldNested = prev.filter((l, i) => {
@@ -274,38 +601,151 @@ export function KitInstanceModal({
         if (l.catalogItemId === parentLine.catalogItemId && l.isNestedKit) return false;
         return true;
       });
-      const expanded = nestedLines.map((l) => ({
-        catalogItemId: l.catalogItemId,
-        codigo: l.codigo,
-        descripcion: l.descripcion,
-        unidad: l.unidad,
-        tipo: l.tipo,
-        unitPrice: Number(l.unitPrice) || 0,
-        qty: Number(l.qty) || 1,
-        included: true,
-        fromTemplate: true,
-        fromDefault: false,
-        nestedDefault: false,
-        depRole: parentLine.depRole || 'OPTION',
-        optionGroupKey: parentLine.optionGroupKey || null,
-        optionGroupLabel: parentLine.optionGroupLabel || null,
-        isNestedKit: false,
-        nestedConfigured: true,
-        nestedParentId: parentLine.catalogItemId,
-        nestedParentCodigo: parentLine.codigo || null,
-        componentGroupKey: groupKey,
-        componentGroupLabel: groupLabel,
-        componentGroupSort: groupSort,
-      }));
-      return [...withoutParentAndOldNested, ...expanded].sort((a, b) => {
-        const ga = Number(a.componentGroupSort) || 0;
-        const gb = Number(b.componentGroupSort) || 0;
-        if (ga !== gb) return ga - gb;
-        return String(a.codigo || '').localeCompare(String(b.codigo || ''), 'es', { numeric: true });
+      const expanded = nestedLines.map((l) => {
+        const enriched = enrichLineFromCatalog(l, catalogItems);
+        return {
+          catalogItemId: enriched.catalogItemId,
+          codigo: enriched.codigo || '',
+          descripcion: enriched.descripcion || '',
+          unidad: enriched.unidad || 'UND',
+          tipo: enriched.tipo || 'ACTIVO',
+          unitPrice: Number(enriched.unitPrice) || 0,
+          qty: Number(enriched.qty) || 1,
+          included: true,
+          fromTemplate: true,
+          fromDefault: false,
+          nestedDefault: false,
+          depRole: parentLine.depRole || 'OPTION',
+          optionGroupKey: parentLine.optionGroupKey || null,
+          optionGroupLabel: parentLine.optionGroupLabel || null,
+          isNestedKit: false,
+          nestedConfigured: true,
+          nestedParentId: parentLine.catalogItemId,
+          nestedParentCodigo: parentCodigo || null,
+          nestedParentDescripcion: parentDesc || null,
+          componentGroupKey: groupKey,
+          componentGroupLabel: groupLabel,
+          componentGroupSort: groupSort,
+        };
       });
+      return sortKitModalLines([...withoutParentAndOldNested, ...expanded]);
     });
     setNestedPick(null);
     setPickErr(null);
+  }
+
+  async function applyInstallFormForParent(parentLine, formId) {
+    if (!fetchDependencyBundle || !parentLine?.catalogItemId || !formId) return;
+    const parentId = parentLine.catalogItemId;
+    const gKey = installGroupKey(parentId);
+    const parentQty = Math.max(0.001, Number(parentLine.qty) || 1);
+    try {
+      setNestedBusy(true);
+      const bundle = await fetchDependencyBundle(parentId, parentQty, {
+        formId,
+        rootKitId: template?.rootKitId || template?.catalogItemId,
+      });
+      setInstallFormMeta((prev) => ({
+        ...prev,
+        [parentId]: {
+          forms: bundle.forms || prev[parentId]?.forms || [],
+          selectedFormId: formId,
+          formCode: bundle.selectedFormCode,
+          formLabel: bundle.selectedFormLabel,
+        },
+      }));
+      const deps = (bundle.lines || []).filter((l) => !l.isMain);
+      const formCode = bundle.selectedFormCode || '';
+      setLines((prev) => {
+        const groupSort = resolveInstallFormGroupSort(parentLine, prev, gKey);
+        const expanded = deps.map((l) => ({
+          catalogItemId: l.catalogItemId,
+          codigo: l.codigo,
+          descripcion: l.descripcion,
+          unidad: l.unidad,
+          tipo: l.tipo,
+          unitPrice: l.unitPrice,
+          qty: l.qty,
+          qtyPerMain: l.qtyPerMain,
+          included: true,
+          fromTemplate: false,
+          installParentId: parentId,
+          installFormId: formId,
+          componentGroupKey: gKey,
+          componentGroupLabel: `Forma ${formCode} — ${parentLine.codigo || ''}`,
+          componentGroupSort: groupSort,
+        }));
+        const without = prev.filter(
+          (l) =>
+            (l.componentGroupKey || '') !== gKey && l.installParentId !== parentId
+        );
+        const parentKept = prev
+          .filter((l) => l.catalogItemId === parentId && !l.installParentId)
+          .map((l) => ({
+            ...l,
+            included: true,
+            installFormId: formId,
+            installFormsEnabled: true,
+          }));
+        const others = without.filter(
+          (l) => !(l.catalogItemId === parentId && !l.installParentId)
+        );
+        return sortKitModalLines([
+          ...others,
+          ...(parentKept.length
+            ? parentKept
+            : [
+                {
+                  ...parentLine,
+                  included: true,
+                  installFormId: formId,
+                  installFormsEnabled: true,
+                },
+              ]),
+          ...expanded,
+        ]);
+      });
+      setPickErr(null);
+    } catch (e) {
+      setPickErr(e.message || 'No se pudo cargar la forma de instalación');
+    } finally {
+      setNestedBusy(false);
+    }
+  }
+
+  async function ensureInstallFormsMeta(parentLine) {
+    const parentId = parentLine.catalogItemId;
+    if (installFormMeta[parentId]?.forms?.length) {
+      const prefer =
+        parentLine.installFormId ||
+        parentLine.childInstallFormId ||
+        installFormMeta[parentId].selectedFormId;
+      if (prefer && prefer !== installFormMeta[parentId].selectedFormId) {
+        const next = { ...installFormMeta[parentId], selectedFormId: prefer };
+        setInstallFormMeta((prev) => ({ ...prev, [parentId]: next }));
+        return next;
+      }
+      return installFormMeta[parentId];
+    }
+    if (!fetchDependencyBundle) return null;
+    const preferForm =
+      parentLine.installFormId || parentLine.childInstallFormId || null;
+    const bundle = await fetchDependencyBundle(parentId, Number(parentLine.qty) || 1, {
+      formId: preferForm,
+      rootKitId: template?.rootKitId || template?.catalogItemId,
+    });
+    const meta = {
+      forms: bundle.forms || [],
+      selectedFormId:
+        preferForm ||
+        bundle.selectedFormId ||
+        bundle.defaultFormId ||
+        bundle.forms?.[0]?.id,
+      formCode: bundle.selectedFormCode,
+      formLabel: bundle.selectedFormLabel,
+    };
+    setInstallFormMeta((prev) => ({ ...prev, [parentId]: meta }));
+    return meta;
   }
 
   function toggleLine(key) {
@@ -327,11 +767,34 @@ export function KitInstanceModal({
             const on = lineKey(l, i) === key;
             return { ...l, included: on };
           }
+          // Quitar formas de otras opciones del mismo grupo
+          if (
+            l.installParentId &&
+            target.optionGroupKey &&
+            prev.some(
+              (p) =>
+                p.optionGroupKey === target.optionGroupKey &&
+                p.catalogItemId === l.installParentId &&
+                lineKey(p, 0) !== key
+            )
+          ) {
+            return null;
+          }
           return l;
-        })
+        }).filter(Boolean)
       );
       const next = { ...target, included: true };
-      if (next.isNestedKit) openNestedConfig(next, key);
+      if (next.isNestedKit) {
+        openNestedConfig(next, key);
+        return;
+      }
+      if (next.installFormsEnabled) {
+        (async () => {
+          const meta = await ensureInstallFormsMeta(next);
+          const formId = meta?.selectedFormId;
+          if (formId) await applyInstallFormForParent(next, formId);
+        })();
+      }
       return;
     }
     setLines((prev) =>
@@ -420,7 +883,10 @@ export function KitInstanceModal({
     }
 
     const depCount = Number(it.dependencyCount) || 0;
-    const hasDeps = depCount > 0 || it.hasDependencies === true;
+    const hasDeps =
+      depCount > 0 ||
+      it.hasDependencies === true ||
+      it.installFormsEnabled === true;
 
     if (hasDeps && fetchDependencyBundle) {
       setExtraAddBusy(true);
@@ -429,9 +895,11 @@ export function KitInstanceModal({
         const bundle = await fetchDependencyBundle(it.id, 1, {
           rootKitId: template?.rootKitId || template?.catalogItemId,
         });
-        const hasOptionalDeps = (bundle?.lines || []).some((l) => !l.isMain);
+        const hasOptionalDeps =
+          bundle?.installFormsEnabled === true ||
+          (bundle?.lines || []).some((l) => !l.isMain);
         if (hasOptionalDeps) {
-          setPendingExtraDep({ bundle });
+          setPendingExtraDep({ bundle, catalogItemId: it.id });
           setAddItemId('');
           return;
         }
@@ -467,84 +935,245 @@ export function KitInstanceModal({
     setAddItemId('');
   }
 
-  async function addTelemetryItem() {
-    if (!telemetryOn || !telItemId || telBusy) return;
-    const it = catalogItems.find((x) => x.id === telItemId);
-    if (!it) return;
+  async function openTelemetryConfigurator({ edit = false } = {}) {
     setTelBusy(true);
     setPickErr(null);
     try {
-      if (it.isKit && fetchKitTemplate) {
-        const kit = await fetchKitTemplate(it.id);
-        const parts = (kit?.lines || []).filter((l) => l.catalogItemId);
-        if (!parts.length) {
-          setPickErr('Ese kit no tiene componentes para aplanar en telemetría.');
-          return;
-        }
-        const label = `Telemetría — ${it.descripcion}`;
-        const groupSort = nextTelemetrySort(lines, label);
-        appendExtraLines(
-          parts.map((l) => ({
-            catalogItemId: l.catalogItemId,
-            codigo: l.codigo,
-            descripcion: l.descripcion,
-            unidad: l.unidad,
-            tipo: l.tipo,
-            unitPrice: Number(l.unitPrice) || 0,
-            qty: Number(l.qty) || 1,
-          })),
-          { groupKey: 'telemetry', groupLabel: label, groupSort, warnDuplicates: true }
+      const tpl = await api.get('/api/telemetry/template');
+      if (!(tpl?.lines || []).length) {
+        setPickErr(
+          'No hay plantilla de telemetría. Un administrador debe configurarla en Telemetría.'
         );
-      } else if ((Number(it.dependencyCount) || 0) > 0 && fetchDependencyBundle) {
-        const bundle = await fetchDependencyBundle(it.id, 1, {
-          rootKitId: template?.rootKitId || template?.catalogItemId,
-        });
-        const parts = bundle?.lines || [];
-        if (!parts.length) {
-          setPickErr('No se pudieron cargar las dependencias.');
-          return;
-        }
-        const label = 'Telemetría';
-        const groupSort = nextTelemetrySort(lines, label);
-        appendExtraLines(
-          parts.map((l) => ({
-            catalogItemId: l.catalogItemId,
-            codigo: l.codigo,
-            descripcion: l.descripcion,
-            unidad: l.unidad,
-            tipo: l.tipo,
-            unitPrice: Number(l.unitPrice) || 0,
-            qty: Number(l.qty) || 1,
-          })),
-          { groupKey: 'telemetry', groupLabel: label, groupSort, warnDuplicates: true }
-        );
-      } else {
-        const label = 'Telemetría';
-        const groupSort = nextTelemetrySort(lines, label);
-        appendExtraLines(
-          [
-            {
-              catalogItemId: it.id,
-              codigo: it.codigo,
-              descripcion: it.descripcion,
-              unidad: it.unidad,
-              tipo: it.tipo,
-              unitPrice: Number(it.unitPrice) || 0,
-              qty: 1,
-            },
-          ],
-          { groupKey: 'telemetry', groupLabel: label, groupSort, warnDuplicates: false }
-        );
+        setTelemetryOn(hasTelemetryBlock);
+        return;
       }
-      setTelItemId('');
+      if (equivalentTelemetryQty <= 0) {
+        setPickErr(
+          'La zona no tiene equipos con «Puede usar telemetría». Agregue o marque ítems elegibles antes de activar telemetría.'
+        );
+        setTelemetryOn(hasTelemetryBlock);
+        return;
+      }
+      const selections = {};
+      const optionLines = (tpl.lines || []).filter((l) => l.lineRole === 'OPTION');
+      const byGroup = new Map();
+      for (const l of optionLines) {
+        if (!byGroup.has(l.optionGroupKey)) byGroup.set(l.optionGroupKey, []);
+        byGroup.get(l.optionGroupKey).push(l);
+      }
+      for (const [gKey, opts] of byGroup) {
+        const fromLines = lines.find(
+          (row) =>
+            (row.componentGroupKey || '') === 'telemetry' &&
+            opts.some((o) => o.catalogItemId === row.catalogItemId)
+        );
+        const def = opts.find((o) => o.isDefault) || opts[0];
+        selections[gKey] = fromLines?.catalogItemId || def?.catalogItemId;
+      }
+      setTelSelections(selections);
+      setTelTemplate(tpl);
+      setTelConfigOpen(true);
+      setTelemetryOn(true);
+      if (!edit && !hasTelemetryBlock) {
+        /* solo abre panel; aplica al confirmar */
+      }
     } catch (e) {
-      setPickErr(e.message || 'No se pudo agregar a telemetría.');
+      setPickErr(e.message || 'No se pudo cargar la plantilla de telemetría.');
+      setTelemetryOn(hasTelemetryBlock);
     } finally {
       setTelBusy(false);
     }
   }
 
-  function confirmExtraDepAdd(selectedLines) {
+  async function applyTelemetryConfigurator() {
+    if (!telTemplate) return;
+    setTelBusy(true);
+    setPickErr(null);
+    try {
+      const selectedOptionIds = Object.values(telSelections).filter(Boolean);
+      const resolved = await api.post('/api/telemetry/template/resolve', {
+        equivalentQty: equivalentTelemetryQty,
+        selectedOptionIds,
+      });
+      const telRows = (resolved.lines || []).map((l, i) => {
+        const cat = (catalogItems || []).find((it) => it.id === l.catalogItemId);
+        const price =
+          l.unitPrice != null && Number.isFinite(Number(l.unitPrice))
+            ? Number(l.unitPrice)
+            : Number(cat?.unitPrice) || 0;
+        return {
+          catalogItemId: l.catalogItemId,
+          codigo: l.codigo || cat?.codigo || '',
+          descripcion: l.descripcion || cat?.descripcion || '',
+          unidad: l.unidad || cat?.unidad || 'UND',
+          tipo: l.tipo || cat?.tipo || 'ACTIVO',
+          unitPrice: price,
+          qty: Number(l.qty) || 1,
+          included: true,
+          fromTemplate: true,
+          componentGroupKey: 'telemetry',
+          componentGroupLabel: 'Telemetría',
+          componentGroupSort: TELEMETRY_GROUP_SORT,
+          optionGroupKey: l.optionGroupKey || null,
+          optionGroupLabel: l.optionGroupLabel || null,
+        };
+      });
+      if (!telRows.length) {
+        setPickErr('La plantilla no generó líneas para esta zona.');
+        return;
+      }
+      setLines((prev) => [
+        ...prev.filter((l) => (l.componentGroupKey || '') !== 'telemetry'),
+        ...telRows,
+      ]);
+      setTelemetryOn(true);
+      setTelConfigOpen(false);
+      setTelTemplate(null);
+    } catch (e) {
+      setPickErr(e.message || 'No se pudo aplicar telemetría.');
+    } finally {
+      setTelBusy(false);
+    }
+  }
+
+  function removeTelemetryBlock() {
+    const ok = window.confirm(
+      '¿Eliminar el bloque de telemetría de este conjunto? El resto de la zona no cambia.'
+    );
+    if (!ok) return;
+    setLines((prev) => prev.filter((l) => (l.componentGroupKey || '') !== 'telemetry'));
+    setTelemetryOn(false);
+    setTelConfigOpen(false);
+    setTelTemplate(null);
+    setPickErr(null);
+  }
+
+  async function reloadPendingExtraForm(formId, qty) {
+    if (!pendingExtraDep || !fetchDependencyBundle) return;
+    const catalogItemId =
+      pendingExtraDep.catalogItemId ||
+      pendingExtraDep.bundle?.mainItemId ||
+      pendingExtraDep.bundle?.lines?.find((l) => l.isMain)?.catalogItemId;
+    if (!catalogItemId || !formId) return;
+    try {
+      const bundle = await fetchDependencyBundle(catalogItemId, qty || 1, {
+        formId,
+        rootKitId: template?.rootKitId || template?.catalogItemId,
+      });
+      setPendingExtraDep((prev) =>
+        prev
+          ? {
+              ...prev,
+              catalogItemId,
+              bundle: { ...bundle, selectedFormId: formId },
+            }
+          : prev
+      );
+    } catch (e) {
+      setPickErr(e.message || 'No se pudo cargar la forma.');
+    }
+  }
+
+  async function confirmExtraDepAdd(payload) {
+    // Formas de instalación: el modal entrega { mode:'install', ... } (no un array).
+    if (payload && !Array.isArray(payload) && payload.mode === 'install') {
+      if (!fetchDependencyBundle) {
+        setPickErr('No se pueden cargar las dependencias de la forma.');
+        return;
+      }
+      setExtraAddBusy(true);
+      setPickErr(null);
+      try {
+        const mainQty = Math.max(0.001, Number(payload.qty) || 1);
+        const bundle = await fetchDependencyBundle(payload.catalogItemId, mainQty, {
+          formId: payload.formId,
+          rootKitId: template?.rootKitId || template?.catalogItemId,
+        });
+        const formCode = bundle.selectedFormCode || '';
+        const formLabel = bundle.selectedFormLabel || formCode;
+        const mainLine = (bundle.lines || []).find((l) => l.isMain);
+        if (!mainLine) {
+          setPickErr('No se encontró el ítem principal de la forma.');
+          return;
+        }
+        const overrides = payload.lineQtyOverrides || {};
+        const gKey = installGroupKey(payload.catalogItemId);
+        const groupSort = maxGroupSort(lines) + 1;
+        const groupLabel = `Forma ${formCode} — ${mainLine.codigo || mainLine.descripcion || ''}`;
+
+        setInstallFormMeta((prev) => ({
+          ...prev,
+          [payload.catalogItemId]: {
+            forms: bundle.forms || prev[payload.catalogItemId]?.forms || [],
+            selectedFormId: payload.formId,
+            formCode,
+            formLabel,
+          },
+        }));
+
+        const parentRow = {
+          catalogItemId: mainLine.catalogItemId,
+          codigo: mainLine.codigo,
+          descripcion: `${mainLine.descripcion || ''}${formCode ? ` [${formCode}]` : ''}`.trim(),
+          unidad: mainLine.unidad,
+          tipo: mainLine.tipo,
+          unitPrice: mainLine.unitPrice,
+          qty: mainQty,
+          included: true,
+          fromTemplate: false,
+          installFormsEnabled: true,
+          installFormId: payload.formId,
+          componentGroupKey: gKey,
+          componentGroupLabel: groupLabel,
+          componentGroupSort: groupSort,
+        };
+        const depRows = (bundle.lines || [])
+          .filter((l) => !l.isMain)
+          .map((l) => {
+            const o = overrides[l.catalogItemId];
+            const q =
+              o != null && Number.isFinite(Number(o)) && Number(o) >= 0.001
+                ? Number(o)
+                : Number(l.qty) || 1;
+            return {
+              catalogItemId: l.catalogItemId,
+              codigo: l.codigo,
+              descripcion: l.descripcion,
+              unidad: l.unidad,
+              tipo: l.tipo,
+              unitPrice: l.unitPrice,
+              qty: q,
+              qtyPerMain: l.qtyPerMain,
+              included: true,
+              fromTemplate: false,
+              installParentId: payload.catalogItemId,
+              installFormId: payload.formId,
+              componentGroupKey: gKey,
+              componentGroupLabel: groupLabel,
+              componentGroupSort: groupSort,
+            };
+          });
+
+        appendExtraLines([parentRow, ...depRows], {
+          groupKey: gKey,
+          groupLabel,
+          groupSort,
+          warnDuplicates: true,
+        });
+        setPendingExtraDep(null);
+      } catch (e) {
+        setPickErr(e.message || 'No se pudo agregar la forma al conjunto.');
+      } finally {
+        setExtraAddBusy(false);
+      }
+      return;
+    }
+
+    const selectedLines = Array.isArray(payload) ? payload : [];
+    if (!selectedLines.length) {
+      setPickErr('No hay líneas para agregar.');
+      return;
+    }
     const main = selectedLines.find((l) => l.isMain) || selectedLines[0];
     const groupKey = `extra-${main?.catalogItemId || 'dep'}-${Date.now()}`;
     const groupLabel = main?.descripcion || main?.codigo || 'Componente extra';
@@ -567,6 +1196,8 @@ export function KitInstanceModal({
     if (!l) return false;
     // Hojas de PF anidado: no se quitan a mano (usar Cambiar)
     if (String(l.componentGroupKey || '').startsWith('nested:')) return true;
+    // Telemetría: eliminar el bloque completo, no líneas sueltas
+    if (String(l.componentGroupKey || '') === 'telemetry') return true;
     return l.depRole === 'FIXED' || (isBuilder && l.componentGroupKey === 'fixed');
   }
 
@@ -580,13 +1211,44 @@ export function KitInstanceModal({
     setLines((prev) => prev.filter((l, i) => lineKey(l, i) !== key));
   }
 
-  function submit(e) {
+  async function submit(e) {
     e.preventDefault();
+    let working = lines;
+    // Si quedan PF anidados opacos, aplicar defaults automáticamente (no bloquear al usuario)
+    const opaque = working.filter(
+      (l) => l.isNestedKit && l.included !== false && l.nestedConfigured !== true
+    );
+    if (opaque.length && fetchKitTemplate) {
+      setNestedBusy(true);
+      setPickErr(null);
+      try {
+        for (const parent of opaque) {
+          const idx = working.findIndex(
+            (l, i) => l.catalogItemId === parent.catalogItemId && l.isNestedKit
+          );
+          const key = idx >= 0 ? lineKey(working[idx], idx) : null;
+          working = await expandOpaqueNestedLine(parent, key, working);
+        }
+        setLines(working);
+      } catch (err) {
+        setPickErr(
+          err.message ||
+            `No se pudo aplicar la configuración predeterminada de ${opaque[0]?.codigo || 'PF anidado'}.`
+        );
+        setNestedBusy(false);
+        return;
+      } finally {
+        setNestedBusy(false);
+      }
+    }
+
     const selected = [];
-    for (const l of lines) {
+    for (const l of working) {
       if (l.included === false) continue;
       if (l.isNestedKit && l.nestedConfigured !== true) {
-        setPickErr(`Configure el producto final anidado ${l.codigo || ''} para fijar su precio.`);
+        setPickErr(
+          `Configure el producto final anidado ${l.codigo || ''} para fijar su precio (o deje los predeterminados).`
+        );
         return;
       }
       const q = parseFloat(String(l.qty).replace(',', '.'));
@@ -594,19 +1256,32 @@ export function KitInstanceModal({
         setPickErr(`Cantidad inválida en ${l.codigo || 'dependencia'}.`);
         return;
       }
+      const enriched = enrichLineFromCatalog(l, catalogItems);
+      const gKey = enriched.componentGroupKey || 'template';
       selected.push({
-        catalogItemId: l.catalogItemId,
+        catalogItemId: enriched.catalogItemId,
+        codigo: enriched.codigo || '',
+        descripcion: enriched.descripcion || '',
+        unidad: enriched.unidad || 'UND',
+        tipo: enriched.tipo || 'ACTIVO',
         qty: q,
-        componentGroupKey: l.componentGroupKey || 'template',
-        componentGroupLabel: l.componentGroupLabel || null,
-        componentGroupSort: Number(l.componentGroupSort) || 0,
-        fromTemplate: l.fromTemplate === true,
-        depRole: l.depRole || null,
-        optionGroupKey: l.optionGroupKey || null,
-        optionGroupLabel: l.optionGroupLabel || null,
+        componentGroupKey: gKey,
+        componentGroupLabel:
+          gKey === 'telemetry' ? 'Telemetría' : enriched.componentGroupLabel || null,
+        componentGroupSort:
+          gKey === 'telemetry' ? TELEMETRY_GROUP_SORT : Number(enriched.componentGroupSort) || 0,
+        fromTemplate: enriched.fromTemplate === true,
+        depRole: enriched.depRole || null,
+        optionGroupKey: enriched.optionGroupKey || null,
+        optionGroupLabel: enriched.optionGroupLabel || null,
+        nestedParentId: enriched.nestedParentId || null,
+        nestedParentCodigo: enriched.nestedParentCodigo || null,
+        nestedParentDescripcion: enriched.nestedParentDescripcion || null,
         isNestedKit: false,
-        nestedConfigured: (l.componentGroupKey || '').startsWith('nested:') || l.nestedConfigured === true,
-        ...(hidePrices ? {} : { unitPrice: Number(l.unitPrice) }),
+        nestedConfigured:
+          (enriched.componentGroupKey || '').startsWith('nested:') ||
+          enriched.nestedConfigured === true,
+        ...(hidePrices ? {} : { unitPrice: Number(enriched.unitPrice) }),
         included: true,
       });
     }
@@ -668,6 +1343,18 @@ export function KitInstanceModal({
           setPickErr(`Seleccione exactamente una opción en «${opts[0]?.optionGroupLabel || gKey}».`);
           return;
         }
+        for (const o of opts) {
+          if (o.included === false || !o.installFormsEnabled) continue;
+          const hasFormLines = selected.some(
+            (s) => (s.componentGroupKey || '') === installGroupKey(o.catalogItemId)
+          );
+          if (!hasFormLines && !o.installFormId) {
+            setPickErr(
+              `Seleccione la forma de instalación de «${o.codigo || o.descripcion || 'opción'}».`
+            );
+            return;
+          }
+        }
       }
     }
     const label = instanceLabel.trim();
@@ -684,31 +1371,25 @@ export function KitInstanceModal({
       instanceLabel: label,
       displayName: name,
       qty: template.mainQty || 1,
-      lines: telemetryOn ? selected : selected.filter((l) => l.componentGroupKey !== 'telemetry'),
+      lines: selected.filter((l) => l.componentGroupKey !== 'telemetry'),
       discountPct: discount,
-      telemetryEnabled: telemetryOn,
+      telemetryEnabled: false,
       ...(hidePrices ? {} : { unitPrice: totalNet }),
     });
   }
 
   function setTelemetry(on) {
-    if (!on && lines.some((l) => l.componentGroupKey === 'telemetry')) {
-      const ok = window.confirm(
-        'Se quitarán las líneas de telemetría de este conjunto. El resto del kit no cambia.'
-      );
-      if (!ok) return;
-      setLines((prev) => prev.filter((l) => l.componentGroupKey !== 'telemetry'));
+    if (hasTelemetryBlock) {
+      setPickErr('Elimine el bloque de telemetría para desactivar el check.');
+      return;
     }
-    setTelemetryOn(on);
+    if (on) {
+      openTelemetryConfigurator({ edit: false });
+      return;
+    }
+    setTelemetryOn(false);
+    setTelConfigOpen(false);
     setPickErr(null);
-  }
-
-  function nextTelemetrySort(prev, label) {
-    const tel = prev.filter((l) => l.componentGroupKey === 'telemetry');
-    const same = tel.find((l) => (l.componentGroupLabel || 'Telemetría') === label);
-    if (same) return Number(same.componentGroupSort) || 1000;
-    const max = tel.reduce((m, l) => Math.max(m, Number(l.componentGroupSort) || 0), 999);
-    return max + 1;
   }
 
   const helpText = isBuilder
@@ -896,16 +1577,39 @@ export function KitInstanceModal({
               </tr>
               {lines.map((l, idx) => {
                 const sub = (Number(l.qty) || 0) * (Number(l.unitPrice) || 0);
-                const groupSort = Number(l.componentGroupSort) || 0;
+                const isTelGroup = String(l.componentGroupKey || '') === 'telemetry';
+                const isInstallGroup = String(l.componentGroupKey || '').startsWith('install:');
+                const groupSort = isTelGroup
+                  ? TELEMETRY_GROUP_SORT
+                  : Number(l.componentGroupSort) || 0;
+                const subTone = Math.max(1, Math.floor(groupSort) || 1);
                 const subClass =
-                  groupSort > 0 ? ` kit-modal-sub-${((groupSort - 1) % 4) + 1}` : '';
+                  groupSort > 0 ? ` kit-modal-sub-${((subTone - 1) % 4) + 1}` : '';
                 const key = lineKey(l, idx);
                 const prev = idx > 0 ? lines[idx - 1] : null;
-                const groupSig = `${l.componentGroupKey || 'template'}::${groupSort}`;
-                const prevSig = prev
-                  ? `${prev.componentGroupKey || 'template'}::${Number(prev.componentGroupSort) || 0}`
-                  : null;
+                // Telemetría / Forma: un solo encabezado por clave (no partir por sort legacy)
+                const groupSig = isTelGroup
+                  ? 'telemetry'
+                  : isInstallGroup
+                    ? String(l.componentGroupKey)
+                    : `${l.componentGroupKey || 'template'}::${groupSort}`;
+                const prevIsTel = prev && String(prev.componentGroupKey || '') === 'telemetry';
+                const prevIsInstall =
+                  prev && String(prev.componentGroupKey || '').startsWith('install:');
+                const prevSig = !prev
+                  ? null
+                  : prevIsTel
+                    ? 'telemetry'
+                    : prevIsInstall
+                      ? String(prev.componentGroupKey)
+                      : `${prev.componentGroupKey || 'template'}::${Number(prev.componentGroupSort) || 0}`;
                 const showGroupHdr = groupSort > 0 && groupSig !== prevSig;
+                const groupTotal = lines
+                  .filter(
+                    (x) =>
+                      (x.componentGroupKey || '') === l.componentGroupKey && x.included !== false
+                  )
+                  .reduce((s, x) => s + Number(x.qty) * Number(x.unitPrice), 0);
                 return (
                   <Fragment key={key}>
                     {showGroupHdr && (
@@ -922,18 +1626,7 @@ export function KitInstanceModal({
                                 )}
                                 {!hidePrices && (
                                   <span className="mono" style={{ fontSize: 11, color: 'var(--cyan)' }}>
-                                    {formatUsd(
-                                      lines
-                                        .filter(
-                                          (x) =>
-                                            (x.componentGroupKey || '') === l.componentGroupKey &&
-                                            x.included !== false
-                                        )
-                                        .reduce(
-                                          (s, x) => s + Number(x.qty) * Number(x.unitPrice),
-                                          0
-                                        )
-                                    )}
+                                    {formatUsd(groupTotal)}
                                   </span>
                                 )}
                                 <button
@@ -949,6 +1642,24 @@ export function KitInstanceModal({
                                   }
                                 >
                                   {nestedBusy ? '…' : 'Cambiar'}
+                                </button>
+                              </span>
+                            )}
+                            {isTelGroup && (
+                              <span className="kit-modal-group-hdr__actions">
+                                {!hidePrices && (
+                                  <span className="mono" style={{ fontSize: 11, color: 'var(--cyan)' }}>
+                                    {formatUsd(groupTotal)}
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost mono"
+                                  style={{ fontSize: 10 }}
+                                  disabled={busy || telBusy}
+                                  onClick={() => openTelemetryConfigurator({ edit: true })}
+                                >
+                                  {telBusy ? '…' : 'Editar'}
                                 </button>
                               </span>
                             )}
@@ -1004,6 +1715,36 @@ export function KitInstanceModal({
                           >
                             {nestedBusy ? '…' : 'Configurar'}
                           </button>
+                        )}
+                        {l.installFormsEnabled && l.included !== false && !l.installParentId && (
+                          <select
+                            className="form-input mono"
+                            style={{ marginLeft: 8, width: 'auto', maxWidth: 160, fontSize: 11 }}
+                            disabled={busy || nestedBusy}
+                            value={
+                              l.installFormId ||
+                              installFormMeta[l.catalogItemId]?.selectedFormId ||
+                              ''
+                            }
+                            onFocus={() => {
+                              if (!installFormMeta[l.catalogItemId]) {
+                                ensureInstallFormsMeta(l).catch(() => {});
+                              }
+                            }}
+                            onChange={(e) => {
+                              const fid = e.target.value;
+                              if (fid) applyInstallFormForParent(l, fid);
+                            }}
+                            title="Forma de instalación"
+                          >
+                            <option value="">Forma…</option>
+                            {(installFormMeta[l.catalogItemId]?.forms || []).map((f) => (
+                              <option key={f.id} value={f.id}>
+                                {f.code}
+                                {f.isDefault ? ' *' : ''}
+                              </option>
+                            ))}
+                          </select>
                         )}
                       </td>
                       <td className="num">
@@ -1093,6 +1834,28 @@ export function KitInstanceModal({
             </div>
           )}
         </div>
+        <div className="kit-instance-add" style={{ marginTop: 14, display: 'flex', gap: 8, alignItems: 'flex-end' }}>
+          <label style={{ flex: 1 }}>
+            <span className="fg-lbl">Agregar componente extra</span>
+            <SearchableSelect
+              className="form-input mono"
+              value={addItemId}
+              onChange={setAddItemId}
+              options={addOptions}
+              placeholder="Buscar ítem del catálogo…"
+              emptyLabel="Sin ítems"
+              disabled={busy}
+            />
+          </label>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            disabled={busy || extraAddBusy || !addItemId}
+            onClick={addExtraLine}
+          >
+            {extraAddBusy ? 'Cargando…' : '+ Agregar'}
+          </button>
+        </div>
         {consolidatedPreview.length > 0 && (
           <div className="kit-modal-consolidated" style={{ marginTop: 14 }}>
             <span className="fg-lbl">Vista consolidada (presupuesto)</span>
@@ -1118,76 +1881,22 @@ export function KitInstanceModal({
             </div>
           </div>
         )}
-        <div className="kit-telemetry" style={{ marginTop: 14, padding: 10, border: '1px solid var(--border-dim)', borderRadius: 8 }}>
-          <label className="chk-row">
-            <input
-              type="checkbox"
-              checked={telemetryOn}
-              disabled={busy || telBusy}
-              onChange={(e) => setTelemetry(e.target.checked)}
-            />
-            <span>Tiene telemetría</span>
-          </label>
-          <p className="muted mono" style={{ fontSize: 11, margin: '6px 0 8px', lineHeight: 1.4 }}>
-            Apagado por defecto. Al activarlo, las piezas van dentro de este conjunto, no como otra cotización.
-          </p>
-          {telemetryOn && (
-            <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end' }}>
-              <label style={{ flex: 1 }}>
-                <span className="fg-lbl">Agregar a telemetría</span>
-                <SearchableSelect
-                  className="form-input mono"
-                  value={telItemId}
-                  onChange={setTelItemId}
-                  options={telemetryOptions}
-                  placeholder="Insumo TEL, ítem habilitado o kit…"
-                  emptyLabel="Sin ítems de telemetría"
-                  disabled={busy || telBusy}
-                />
-              </label>
-              <button
-                type="button"
-                className="btn btn-ghost"
-                disabled={busy || telBusy || !telItemId}
-                onClick={addTelemetryItem}
-              >
-                {telBusy ? 'Cargando…' : '+ Telemetría'}
-              </button>
-            </div>
-          )}
-        </div>
-        <div className="kit-instance-add" style={{ marginTop: 12, display: 'flex', gap: 8, alignItems: 'flex-end' }}>
-          <label style={{ flex: 1 }}>
-            <span className="fg-lbl">Agregar componente extra</span>
-            <SearchableSelect
-              className="form-input mono"
-              value={addItemId}
-              onChange={setAddItemId}
-              options={addOptions}
-              placeholder="Buscar ítem del catálogo…"
-              emptyLabel="Sin ítems"
-              disabled={busy}
-            />
-          </label>
-          <button
-            type="button"
-            className="btn btn-ghost"
-            disabled={busy || extraAddBusy || !addItemId}
-            onClick={addExtraLine}
-          >
-            {extraAddBusy ? 'Cargando…' : '+ Agregar'}
-          </button>
-        </div>
+        <p className="muted mono" style={{ fontSize: 11, marginTop: 12, lineHeight: 1.4 }}>
+          Telemetría se configura a nivel <strong>presupuesto</strong> (panel de módulos financieros), no
+          por zona. Equivalente de esta zona (referencia): {equivalentTelemetryQty}.
+        </p>
       </form>
     </Modal>
 
       <CatalogDependencyAddModal
         open={!!pendingExtraDep}
         bundle={pendingExtraDep?.bundle}
-        busy={false}
+        busy={extraAddBusy}
         hidePrices={hidePrices}
-        onClose={() => setPendingExtraDep(null)}
+        confirmLabel="Agregar al conjunto"
+        onClose={() => !extraAddBusy && setPendingExtraDep(null)}
         onConfirm={confirmExtraDepAdd}
+        onFormChange={(formId, qty) => reloadPendingExtraForm(formId, qty)}
       />
 
       {nestedPick && (

@@ -94,18 +94,18 @@ async function loadProjectRow(id) {
   return rows[0] || null;
 }
 
-function rejectGerenciaForCommercial(req, res, kind) {
-  if (kind === 'GERENCIA' && req.user.role === 'COMERCIAL') {
-    res.status(403).json({
-      success: false,
-      error: {
-        code: 'FORBIDDEN',
-        message: 'Los usuarios comerciales solo pueden generar el PDF Cliente',
-      },
-    });
-    return true;
-  }
-  return false;
+function rejectGerenciaUnlessAdmin(req, res, kind) {
+  if (kind !== 'GERENCIA') return false;
+  const role = req.user?.role;
+  if (role === 'ADMIN' || role === 'SUPERUSER') return false;
+  res.status(403).json({
+    success: false,
+    error: {
+      code: 'FORBIDDEN',
+      message: 'El PDF Gerencia (panel M5) solo está disponible para ADMIN y SUPERUSER',
+    },
+  });
+  return true;
 }
 
 async function rejectCommercialPdfIfPendingPrices(req, res, projectId) {
@@ -149,7 +149,7 @@ router.get(
     }
 
     const { projectId, kind } = req.query;
-    if (rejectGerenciaForCommercial(req, res, kind)) return;
+    if (rejectGerenciaUnlessAdmin(req, res, kind)) return;
     if (await rejectCommercialPdfIfPendingPrices(req, res, projectId)) return;
     const row = await loadProjectRow(projectId);
     if (!row) {
@@ -198,7 +198,7 @@ router.post(
     }
 
     const { projectId, kind } = req.body;
-    if (rejectGerenciaForCommercial(req, res, kind)) return;
+    if (rejectGerenciaUnlessAdmin(req, res, kind)) return;
     if (await rejectCommercialPdfIfPendingPrices(req, res, projectId)) return;
     const row = await loadProjectRow(projectId);
     if (!row) {

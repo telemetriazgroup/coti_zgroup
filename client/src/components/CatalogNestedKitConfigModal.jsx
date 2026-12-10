@@ -47,6 +47,7 @@ export function CatalogNestedKitConfigModal({
           optionGroupLabel: d.optionGroupLabel || '',
           optionGroupSort: d.optionGroupSort ?? 0,
           isDefault: d.isDefault === true,
+          childInstallFormId: d.childInstallFormId || null,
           child: d.child || null,
         }));
         setDeps(list);
@@ -115,6 +116,7 @@ export function CatalogNestedKitConfigModal({
         optionGroupLabel: d.role === 'OPTION' ? d.optionGroupLabel || null : null,
         optionGroupSort: d.role === 'OPTION' ? Number(d.optionGroupSort) || 0 : 0,
         isDefault: d.role === 'OPTION' && d.isDefault === true,
+        childInstallFormId: d.childInstallFormId || null,
       }));
       await api.put(`/api/catalog/items/${itemId}/dependencies`, { dependencies: payload });
       onSaved?.(payload);

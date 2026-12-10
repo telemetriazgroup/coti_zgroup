@@ -30,6 +30,7 @@ Cualquier rol activo inicia sesión con email y contraseña. El access token dur
 | Usuarios | Sí | Sí | Sí | Sí (solo los que creó) | No |
 | Empleados y medidas | Sí | Sí | Sí | No | No |
 | Finanzas predeterminadas | Sí | Sí | No | No | No |
+| Telemetría (plantilla de zona) | Sí | Sí | No | No | No |
 | Mi equipo comercial | No | No | Sí | No | No |
 | Sistema, backup, datos BD, grupos, virtualizar | Sí | No | No | No | No |
 
@@ -82,6 +83,9 @@ El catálogo maestro (categorías, precios, importación Excel, activar o desact
 | Ver desglose de precios en KIT / conjuntos | Sí | Sí | No (solo total del conjunto) | No (solo total del conjunto) | No |
 | Ver ítems inactivos | Sí | Sí | No | No | No |
 | Crear o editar categorías e ítems | Sí | Sí | No | No | No |
+| Plantilla telemetría (fijos ONE/EQUIV/ZONE + opciones con/sin default) | Sí | Sí | No | No | No |
+| Marcar «Puede usar telemetría» (hoja sin deps) | Sí | Sí | No | No | No |
+| Activar/editar telemetría del presupuesto (junto a módulos financieros) | Sí | Sí, si edita presupuesto | Sí, si edita presupuesto | Dueño del proyecto | No |
 | Pedir alta o cambio de precio | No hace falta | No hace falta | No | Sí | No |
 | Aprobar esas solicitudes | Sí, todas | Sí, de sus comerciales | Sí, de sus comerciales | No | No |
 | Regularizar prefijos de código | Sí | No | No | No | No |
@@ -206,6 +210,17 @@ Observación de producto (implementado):
    - **Grupos de opción** (radio: exactamente una por grupo), con cantidades y precios.
 4. **PF dentro de PF:** al cotizar, un hijo que sea producto final no queda como línea opaca: hay que **configurarlo** (selector anidado) y se aplanan sus hojas bajo el grupo `nested:<id>`. El precio de cada hoja respeta el mercado del proyecto (NACIONAL / INTERNACIONAL).
 5. Migración segura: ítems existentes quedan en `kit_config_mode = LEGACY` sin cambios de comportamiento salvo el rango en listado y la exigencia de ≥1 componente al guardar el conjunto.
+
+
+## Formas de dependencia de instalación
+
+Modo opcional en ítems **no-kit** (check en catálogo, default apagado = BOM clásico):
+
+1. Con el check activo se definen **formas** (ISO / MARCO / LATERAL…); cada forma es un paquete de consumibles con qty propias. El mismo hijo puede repetirse en distintas formas con distinta qty.
+2. Al agregar al presupuesto se elige forma (predeterminada avisada); se crea un **bundle INSTALL** (principal + deps unidos). Borrar la cabecera elimina el conjunto. Cambiar qty del principal **escala** deps (`qty_per_main`). Se puede cambiar la forma al editar.
+3. Misma puerta en varias formas = varias instancias en el presupuesto.
+4. En kits: si una opción/FIXED tiene formas, aparece un **desplegable de forma** junto a la opción; las deps se anidan bajo `install:<id>`.
+5. Import Excel de líneas no inventa formas; el desglose de precios de componentes sigue la regla ADMIN/SUPERUSER.
 
 
 ## Importación masiva y precio internacional

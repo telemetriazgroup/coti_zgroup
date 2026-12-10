@@ -317,12 +317,20 @@ export function AppShell() {
                     Medidas
                   </NavLink>
                   {isAdmin() && (
-                    <NavLink to="/finance-defaults" className={({ isActive }) => 'nav-item' + (isActive ? ' active' : '')} onClick={closeSidebarMobile}>
-                      <svg width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
-                        <path d="M12 1v22M17 5H9.5a3.5 3.5 0 000 7h5a3.5 3.5 0 010 7H6" />
-                      </svg>
-                      Finanzas predet.
-                    </NavLink>
+                    <>
+                      <NavLink to="/finance-defaults" className={({ isActive }) => 'nav-item' + (isActive ? ' active' : '')} onClick={closeSidebarMobile}>
+                        <svg width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+                          <path d="M12 1v22M17 5H9.5a3.5 3.5 0 000 7h5a3.5 3.5 0 010 7H6" />
+                        </svg>
+                        Finanzas predet.
+                      </NavLink>
+                      <NavLink to="/telemetry" className={({ isActive }) => 'nav-item' + (isActive ? ' active' : '')} onClick={closeSidebarMobile}>
+                        <svg width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+                          <path d="M5 12h14M12 5v14M8 8l8 8M16 8l-8 8" />
+                        </svg>
+                        Telemetría
+                      </NavLink>
+                    </>
                   )}
                 </>
               )}

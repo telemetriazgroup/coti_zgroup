@@ -4,6 +4,23 @@
  * renta F1 = (cuota banco + GOP) × (1 + margen%), no TEA al cliente.
  * ESM (shared/package.json "type": "module") para Vite/Rollup y Vitest.
  */
+/** Plazos CP editables (1–12 meses). */
+export const CP_PLAZO_OPTIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+
+/** Plazos LP (préstamo) disponibles en UI. */
+export const LP_PLAZO_OPTIONS = [12, 18, 24, 30, 36, 40, 48];
+
+/** Claves LP que una variante puede sobrescribir según el plazo. */
+export const LP_VARIANT_PARAM_KEYS = [
+  'lpVida',
+  'lpTeaBanco',
+  'lpMargen',
+  'lpOp',
+  'lpForm',
+  'lpPostPct',
+  'lpFondoRep',
+];
+
 export const DEFAULT_FINANCE_PARAMS = {
   adjType: 'margin',
   adjPct: 0,
@@ -26,6 +43,13 @@ export const DEFAULT_FINANCE_PARAMS = {
   lpForm: 350,
   lpPostPct: 80,
   lpFondoRep: 5,
+  /**
+   * Variantes LP por plazo: si lpVariantsEnabled, al calcular se aplican
+   * los params de la variante cuyo array `plazos` incluye lpN; si no hay match,
+   * se usan los params base de arriba (configuración única 12–48).
+   */
+  lpVariantsEnabled: false,
+  lpVariants: [],
   estOp: 8,
   estSb: 4,
   estSeguro: 1,
@@ -49,8 +73,61 @@ export const DEFAULT_FINANCE_PARAMS = {
   commercialShowEst: false,
 };
 
+function normalizeLpVariants(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((v) => v && typeof v === 'object')
+    .map((v, i) => {
+      const plazos = Array.isArray(v.plazos)
+        ? [...new Set(v.plazos.map((n) => Number(n)).filter((n) => Number.isFinite(n) && n > 0))].sort(
+            (a, b) => a - b
+          )
+        : [];
+      const out = {
+        id: typeof v.id === 'string' && v.id ? v.id : `lp-var-${i + 1}`,
+        label: typeof v.label === 'string' ? v.label : '',
+        plazos,
+      };
+      for (const k of LP_VARIANT_PARAM_KEYS) {
+        if (v[k] !== undefined && v[k] !== null && Number.isFinite(Number(v[k]))) {
+          out[k] = Number(v[k]);
+        }
+      }
+      return out;
+    });
+}
+
 export function mergeFinanceParams(stored) {
-  return { ...DEFAULT_FINANCE_PARAMS, ...(stored && typeof stored === 'object' ? stored : {}) };
+  const base = { ...DEFAULT_FINANCE_PARAMS, ...(stored && typeof stored === 'object' ? stored : {}) };
+  base.lpVariantsEnabled = base.lpVariantsEnabled === true;
+  base.lpVariants = normalizeLpVariants(base.lpVariants);
+  return base;
+}
+
+/**
+ * Variante LP que aplica al plazo de préstamo (lpN), o null si no hay match / desactivado.
+ */
+export function findLpVariant(params, lpN) {
+  const p = params && typeof params === 'object' ? params : {};
+  if (p.lpVariantsEnabled !== true || !Array.isArray(p.lpVariants) || p.lpVariants.length === 0) {
+    return null;
+  }
+  const n = Math.max(1, Number(lpN) || Number(p.lpN) || 24);
+  return p.lpVariants.find((v) => Array.isArray(v.plazos) && v.plazos.map(Number).includes(n)) || null;
+}
+
+/**
+ * Params efectivos para cálculo: base + overlay de variante si el plazo coincide.
+ */
+export function resolveLpParamsForPlazo(params, lpN) {
+  const p = mergeFinanceParams(params);
+  const variant = findLpVariant(p, lpN != null ? lpN : p.lpN);
+  if (!variant) return p;
+  const overlay = {};
+  for (const k of LP_VARIANT_PARAM_KEYS) {
+    if (variant[k] !== undefined && variant[k] !== null) overlay[k] = variant[k];
+  }
+  return { ...p, ...overlay, _lpVariantId: variant.id, _lpVariantLabel: variant.label || null };
 }
 
 /** Bases lista con / sin checkbox «Ajuste» (margen/descuento solo sobre adj). */
@@ -152,7 +229,8 @@ export function buildAmortizationSchedule(pv, tem, n, cuota) {
  * @param {object} [input.params] - finance params (parcial OK)
  */
 export function computeFinance(input) {
-  const p = mergeFinanceParams(input?.params);
+  const merged = mergeFinanceParams(input?.params);
+  const p = resolveLpParamsForPlazo(merged, merged.lpN);
   const bases = resolveFinanceBases(input);
 
   const adj = p.adjPct || 0;
@@ -180,7 +258,7 @@ export function computeFinance(input) {
     discount100Warning: !isMargin && adj >= 100 && m1Lista.adjusted <= 0,
   };
 
-  const cpPlazo = Math.max(1, p.cpPlazo || 6);
+  const cpPlazo = Math.min(12, Math.max(1, p.cpPlazo || 6));
   const cpVida = Math.max(1, p.cpVida || 60);
   const cpOp = p.cpOp || 5;
   const cpRoaBase = p.cpRoa || 35;
@@ -296,6 +374,8 @@ export function computeFinance(input) {
     lpForm,
     lpPostPct: p.lpPostPct || 80,
     lpFondoRepPct: p.lpFondoRep || 5,
+    lpVariantId: p._lpVariantId || null,
+    lpVariantLabel: p._lpVariantLabel || null,
     ventaActivos,
     ventaConsumibles,
     totalFinanciado: totalFin,

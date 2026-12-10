@@ -1,64 +1,75 @@
 const { isTelemetryGroupKey, applyTelemetryFlag } = require('./telemetry');
+const { validateAndNormalizeTelemetryLines } = require('./telemetryTemplate');
 
 /**
- * Valida las líneas del grupo telemetría. Los hijos de un ítem elegible,
- * nativo o de un producto final entran sin check propio (BOM aplanado).
+ * Valida y normaliza el bloque telemetría contra la plantilla global.
+ * Recalcula cantidades EQUIV desde ítems elegibles de la zona.
  */
 async function prepareBundleTelemetry(client, lines, telemetryEnabled, actorRole) {
   const flagged = applyTelemetryFlag(lines, telemetryEnabled);
   const telemetryLines = flagged.lines.filter((line) => isTelemetryGroupKey(line?.componentGroupKey));
-  if (!telemetryLines.length) return flagged;
 
-  const ids = [...new Set(telemetryLines.map((line) => line.catalogItemId).filter(Boolean))];
-  const { rows } = await client.query(
-    `SELECT i.id, i.active, i.released, i.telemetry_eligible,
-            c.is_telemetry_category
-     FROM catalog_items i
-     JOIN catalog_categories c ON c.id = i.category_id
-     WHERE i.id = ANY($1::uuid[])`,
-    [ids]
+  if (!telemetryLines.length) {
+    return { lines: flagged.lines, enabled: false };
+  }
+
+  const normalized = await validateAndNormalizeTelemetryLines(
+    flagged.lines,
+    true,
+    client
   );
-  const byId = new Map(rows.map((row) => [row.id, row]));
+  if (!normalized.ok) {
+    return {
+      errorCode: normalized.code || 'TELEMETRY_TEMPLATE',
+      message: normalized.message || 'Plantilla de telemetría inválida',
+    };
+  }
 
-  for (const id of ids) {
-    const row = byId.get(id);
-    if (!row || row.active === false) {
-      return {
-        errorCode: 'TELEMETRY_ITEM',
-        message: 'Un ítem de telemetría no está activo en el catálogo',
-      };
-    }
-    if (actorRole === 'COMERCIAL' && row.released === false) {
-      return {
-        errorCode: 'TELEMETRY_ITEM',
-        message: 'Ese ítem de telemetría no está liberado',
-      };
-    }
-    if (row.is_telemetry_category === true || row.telemetry_eligible === true) continue;
-    const { rows: parent } = await client.query(
-      `SELECT 1
-       FROM catalog_item_dependencies d
-       JOIN catalog_items p ON p.id = d.parent_item_id
-       JOIN catalog_categories c ON c.id = p.category_id
-       WHERE d.child_item_id = $1
-         AND p.active IS NOT FALSE
-         AND (
-           p.telemetry_eligible IS TRUE
-           OR c.is_telemetry_category IS TRUE
-           OR c.is_kit_category IS TRUE
-         )
-       LIMIT 1`,
-      [id]
+  const ids = [
+    ...new Set(
+      (normalized.lines || [])
+        .filter((l) => isTelemetryGroupKey(l.componentGroupKey))
+        .map((l) => l.catalogItemId)
+        .filter(Boolean)
+    ),
+  ];
+  if (ids.length) {
+    const { rows } = await client.query(
+      `SELECT i.id, i.active, i.released, c.is_telemetry_category
+       FROM catalog_items i
+       JOIN catalog_categories c ON c.id = i.category_id
+       WHERE i.id = ANY($1::uuid[])`,
+      [ids]
     );
-    if (!parent[0]) {
-      return {
-        errorCode: 'TELEMETRY_ITEM',
-        message: 'Ese ítem no puede usarse en el bloque de telemetría',
-      };
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    for (const id of ids) {
+      const row = byId.get(id);
+      if (!row || row.active === false) {
+        return {
+          errorCode: 'TELEMETRY_ITEM',
+          message: 'Un ítem de telemetría no está activo en el catálogo',
+        };
+      }
+      if (row.is_telemetry_category !== true) {
+        return {
+          errorCode: 'TELEMETRY_ITEM',
+          message: 'El bloque de telemetría solo admite ítems de la categoría Telemetría',
+        };
+      }
+      if (actorRole === 'COMERCIAL' && row.released === false) {
+        return {
+          errorCode: 'TELEMETRY_ITEM',
+          message: 'Ese ítem de telemetría no está liberado',
+        };
+      }
     }
   }
 
-  return flagged;
+  return {
+    lines: normalized.lines,
+    enabled: normalized.enabled === true,
+    equivalentQty: normalized.equivalentQty,
+  };
 }
 
 module.exports = { prepareBundleTelemetry };

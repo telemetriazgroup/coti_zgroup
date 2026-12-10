@@ -140,6 +140,16 @@ function depRangeAmount(dep, opts) {
     return { min: round2(amin * qty), max: round2(amax * qty) };
   }
 
+  // Ítem con formas de instalación: rango entre totales de formas (o precio de la forma elegida)
+  if (
+    dep.installFormsEnabled === true &&
+    (dep.unitPriceMin != null || dep.unitPriceMax != null)
+  ) {
+    const amin = Number(dep.unitPriceMin ?? nodeUnitPrice(dep, market)) || 0;
+    const amax = Number(dep.unitPriceMax ?? nodeUnitPrice(dep, market)) || 0;
+    return { min: round2(amin * qty), max: round2(amax * qty) };
+  }
+
   const amt = lineAmount(dep, market);
   return { min: amt, max: amt };
 }
@@ -278,6 +288,9 @@ function expandDefaultLeaves(deps, mode = 'LEGACY', opts = {}) {
           : dep.child?.unitPriceIntl != null
             ? Number(dep.child.unitPriceIntl)
             : null,
+      installFormsEnabled: dep.installFormsEnabled === true || dep.child?.installFormsEnabled === true,
+      installFormId: dep.childInstallFormId || dep.installFormId || null,
+      childInstallFormId: dep.childInstallFormId || null,
       nestedParentId: parentKitId,
       nestedPath,
       fromDefault: true,

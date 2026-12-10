@@ -7,6 +7,9 @@ const {
   prefixReservedForTelemetry,
   applyTelemetryFlag,
   isTelemetryGroupKey,
+  canMarkTelemetryEligible,
+  sumEquivalentTelemetryQty,
+  resolveTelemetryQty,
 } = require('../../server/lib/telemetry.js');
 
 describe('prefijo TEL', () => {
@@ -33,5 +36,36 @@ describe('prefijo TEL', () => {
     expect(on.lines).toHaveLength(2);
     expect(isTelemetryGroupKey('telemetry')).toBe(true);
     expect(isTelemetryGroupKey('template')).toBe(false);
+  });
+});
+
+describe('puede usar telemetría', () => {
+  it('solo permite hojas sin kit ni deps', () => {
+    expect(canMarkTelemetryEligible({}).ok).toBe(true);
+    expect(canMarkTelemetryEligible({ isKit: true }).ok).toBe(false);
+    expect(canMarkTelemetryEligible({ isTelemetryCategory: true }).ok).toBe(false);
+    expect(canMarkTelemetryEligible({ dependencyCount: 2 }).ok).toBe(false);
+  });
+
+  it('suma qty elegible del presupuesto incluyendo anidados y excluye telemetría', () => {
+    const eligible = new Set(['sc', 'gs']);
+    const n = sumEquivalentTelemetryQty(
+      [
+        { catalogItemId: 'sc', qty: 3, included: true },
+        { catalogItemId: 'gs', qty: 1, componentGroupKey: 'nested:pf1', included: true },
+        { catalogItemId: 'other', qty: 9, included: true },
+        { catalogItemId: 'sc', qty: 2, componentGroupKey: 'telemetry', included: true },
+        { catalogItemId: 'sc', qty: 1, isNestedKit: true, included: true },
+      ],
+      eligible
+    );
+    expect(n).toBe(4);
+  });
+
+  it('resuelve qty ONE / EQUIV / ZONE', () => {
+    expect(resolveTelemetryQty('ONE', { equivalentQty: 5, zoneCount: 3 })).toBe(1);
+    expect(resolveTelemetryQty('EQUIV', { equivalentQty: 5, zoneCount: 3 })).toBe(5);
+    expect(resolveTelemetryQty('ZONE', { equivalentQty: 5, zoneCount: 3 })).toBe(3);
+    expect(resolveTelemetryQty('EQUIV', { equivalentQty: 0 })).toBe(0);
   });
 });

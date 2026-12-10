@@ -12,6 +12,10 @@ import { CatalogIntlPriceAdjustPanel } from '../components/CatalogIntlPriceAdjus
 import { fetchCategoryNextCodigo, regularizeCategoryCodigos } from '../lib/catalogCodigoApi';
 import { MeasureUnitSelect } from '../components/MeasureUnitSelect';
 import { CatalogItemDependenciesEditor } from '../components/CatalogItemDependenciesEditor';
+import {
+  CatalogInstallFormsEditor,
+  emptyInstallForm,
+} from '../components/CatalogInstallFormsEditor';
 import { CatalogKitRegularizeModal } from '../components/CatalogKitRegularizeModal';
 import { computeKitPriceRangeRecursive } from '@shared/kitPriceRange.cjs';
 
@@ -37,6 +41,7 @@ function mapDepToForm(d) {
     optionGroupLabel: d.optionGroupLabel || '',
     optionGroupSort: String(d.optionGroupSort ?? 0),
     isDefault: d.isDefault === true,
+    childInstallFormId: d.childInstallFormId || '',
   };
 }
 
@@ -50,6 +55,7 @@ function mapDepToPayload(d) {
     optionGroupLabel: role === 'OPTION' ? d.optionGroupLabel || null : null,
     optionGroupSort: role === 'OPTION' ? Number(d.optionGroupSort) || 0 : 0,
     isDefault: role === 'OPTION' && d.isDefault === true,
+    childInstallFormId: d.childInstallFormId || null,
   };
 }
 
@@ -100,6 +106,8 @@ export function CatalogPage() {
     active: true,
     released: true,
     kitConfigMode: 'LEGACY',
+    installFormsEnabled: false,
+    installForms: [],
     dependencies: [],
   });
   const [itemCodigoHint, setItemCodigoHint] = useState(null);
@@ -441,6 +449,7 @@ export function CatalogPage() {
       optionGroupLabel: d.role === 'OPTION' ? d.optionGroupLabel || '' : '',
       optionGroupSort: d.role === 'OPTION' ? String(d.optionGroupSort ?? 0) : '0',
       isDefault: d.role === 'OPTION' && d.isDefault === true,
+      childInstallFormId: d.childInstallFormId || '',
     }));
 
     // Sin id persistido (alta nueva): solo actualiza el formulario local.
@@ -590,10 +599,27 @@ export function CatalogPage() {
       released: true,
       telemetryEligible: false,
       kitConfigMode: 'LEGACY',
+      installFormsEnabled: false,
+      installForms: [],
       dependencies: [],
     });
     setModalItem('new');
     setItemCodigoHint(null);
+  }
+
+  function mapInstallFormsFromApi(data) {
+    const forms = data?.forms || [];
+    return forms.map((f, i) => ({
+      code: f.code || `FORMA${i + 1}`,
+      label: f.label || f.code || '',
+      sortOrder: String(f.sortOrder ?? i),
+      isDefault: f.isDefault === true,
+      active: f.active !== false,
+      dependencies: (f.dependencies || []).map((d) => ({
+        childItemId: d.childItemId,
+        qty: String(d.qty ?? 1),
+      })),
+    }));
   }
 
   async function openDuplicateItem(row) {
@@ -612,16 +638,28 @@ export function CatalogPage() {
       released: row.released !== false,
       telemetryEligible: row.telemetryEligible === true,
       kitConfigMode: row.kitConfigMode === 'BUILDER' ? 'BUILDER' : 'LEGACY',
+      installFormsEnabled: false,
+      installForms: [],
       dependencies: [],
     });
     setModalItem('duplicate');
     setItemCodigoHint(null);
     try {
-      const data = await api.get(`/api/catalog/items/${row.id}/dependencies`);
-      setItemForm((f) => ({
-        ...f,
-        dependencies: (data.dependencies || []).map(mapDepToForm),
-      }));
+      if (row.installFormsEnabled) {
+        const data = await api.get(`/api/catalog/items/${row.id}/install-forms`);
+        setItemForm((f) => ({
+          ...f,
+          installFormsEnabled: true,
+          installForms: mapInstallFormsFromApi(data),
+          dependencies: [],
+        }));
+      } else {
+        const data = await api.get(`/api/catalog/items/${row.id}/dependencies`);
+        setItemForm((f) => ({
+          ...f,
+          dependencies: (data.dependencies || []).map(mapDepToForm),
+        }));
+      }
     } catch {
       /* sin deps: se crea el ítem suelto */
     }
@@ -643,6 +681,8 @@ export function CatalogPage() {
       released: row.released !== false,
       telemetryEligible: row.telemetryEligible === true,
       kitConfigMode: row.kitConfigMode === 'BUILDER' ? 'BUILDER' : 'LEGACY',
+      installFormsEnabled: false,
+      installForms: [],
       _id: row.id,
       _origCategoryId: row.categoryId,
       _origCodigo: row.codigo,
@@ -651,11 +691,21 @@ export function CatalogPage() {
     setModalItem('edit');
     setItemCodigoHint(null);
     try {
-      const data = await api.get(`/api/catalog/items/${row.id}/dependencies`);
-      setItemForm((f) => ({
-        ...f,
-        dependencies: (data.dependencies || []).map(mapDepToForm),
-      }));
+      if (row.installFormsEnabled) {
+        const data = await api.get(`/api/catalog/items/${row.id}/install-forms`);
+        setItemForm((f) => ({
+          ...f,
+          installFormsEnabled: true,
+          installForms: mapInstallFormsFromApi(data),
+          dependencies: [],
+        }));
+      } else {
+        const data = await api.get(`/api/catalog/items/${row.id}/dependencies`);
+        setItemForm((f) => ({
+          ...f,
+          dependencies: (data.dependencies || []).map(mapDepToForm),
+        }));
+      }
     } catch {
       /* sin deps */
     }
@@ -668,9 +718,10 @@ export function CatalogPage() {
     const isKit = cat?.isKitCategory === true;
     const kitConfigMode =
       isKit && itemForm.kitConfigMode === 'BUILDER' ? 'BUILDER' : 'LEGACY';
-    const deps = (itemForm.dependencies || [])
-      .filter((d) => d.childItemId)
-      .map(mapDepToPayload);
+    const installFormsOn = !isKit && itemForm.installFormsEnabled === true;
+    const deps = installFormsOn
+      ? []
+      : (itemForm.dependencies || []).filter((d) => d.childItemId).map(mapDepToPayload);
     if (isKit && deps.length < 1) {
       setErr('Un producto final (KIT) debe tener al menos un componente.');
       return;
@@ -680,6 +731,24 @@ export function CatalogPage() {
       if (opts.some((d) => !d.optionGroupKey)) {
         setErr('En modo configuración, cada opción debe pertenecer a un grupo.');
         return;
+      }
+    }
+    if (installFormsOn) {
+      const forms = itemForm.installForms || [];
+      if (!forms.length) {
+        setErr('Active el modo formas con al menos una forma.');
+        return;
+      }
+      for (const f of forms) {
+        if (!String(f.code || '').trim()) {
+          setErr('Cada forma requiere un código.');
+          return;
+        }
+        const fdeps = (f.dependencies || []).filter((d) => d.childItemId);
+        if (!fdeps.length) {
+          setErr(`La forma ${f.code} debe tener al menos una dependencia.`);
+          return;
+        }
       }
     }
     let unitPrice = 0;
@@ -696,6 +765,8 @@ export function CatalogPage() {
       }, 0);
       unitPrice = Math.round(unitPrice * 100) / 100;
     }
+    const hasBom =
+      installFormsOn || (Array.isArray(deps) && deps.length > 0);
     const body = {
       categoryId: itemForm.categoryId,
       codigo: itemForm.codigo.trim(),
@@ -717,15 +788,43 @@ export function CatalogPage() {
       sortOrder: itemForm.sortOrder === '' ? undefined : parseInt(itemForm.sortOrder, 10),
       active: itemForm.active,
       released: itemForm.released !== false,
-      telemetryEligible: itemForm.telemetryEligible === true,
+      telemetryEligible: !isKit && !hasBom ? itemForm.telemetryEligible === true : false,
       kitConfigMode: isKit ? kitConfigMode : undefined,
-      dependencies: deps,
+      dependencies: installFormsOn ? [] : deps,
     };
     try {
+      let itemId = itemForm._id;
       if (modalItem === 'new' || modalItem === 'duplicate') {
-        await api.post('/api/catalog/items', body);
+        const created = await api.post('/api/catalog/items', body);
+        itemId = created?.id;
+        if (!itemId) throw new Error('No se obtuvo el id del ítem creado');
       } else {
         await api.put(`/api/catalog/items/${itemForm._id}`, body);
+      }
+      if (itemId && !isKit) {
+        if (installFormsOn) {
+          await api.put(`/api/catalog/items/${itemId}/install-forms`, {
+            enabled: true,
+            forms: (itemForm.installForms || []).map((f, i) => ({
+              code: String(f.code || '').trim().toUpperCase(),
+              label: String(f.label || f.code || '').trim(),
+              sortOrder: parseInt(f.sortOrder, 10) || i,
+              isDefault: f.isDefault === true,
+              active: f.active !== false,
+              dependencies: (f.dependencies || [])
+                .filter((d) => d.childItemId)
+                .map((d) => ({
+                  childItemId: d.childItemId,
+                  qty: parseFloat(String(d.qty).replace(',', '.')) || 1,
+                })),
+            })),
+          });
+        } else if (modalItem === 'edit') {
+          await api.put(`/api/catalog/items/${itemId}/install-forms`, {
+            enabled: false,
+            forms: [],
+          });
+        }
       }
       setModalItem(null);
       load();
@@ -1473,7 +1572,7 @@ export function CatalogPage() {
                         itemForm.categoryId !== itemForm._origCategoryId && (
                           <span className="muted mono" style={{ fontSize: 11 }}>
                             El ítem pasa a Telemetría. El código cambia al siguiente TEL-#### y deja de usar el check
-                            «Usable en telemetría».
+                            «Puede usar telemetría».
                           </span>
                         )}
                     </label>
@@ -1712,7 +1811,10 @@ export function CatalogPage() {
                         superusuario.
                       </span>
                     </label>
-                    {itemCat?.isTelemetryCategory !== true && (
+                    {itemCat?.isTelemetryCategory !== true &&
+                      !isKitItem &&
+                      !(itemForm.dependencies || []).length &&
+                      !itemForm.installFormsEnabled && (
                       <label className="chk-row">
                         <input
                           type="checkbox"
@@ -1722,21 +1824,72 @@ export function CatalogPage() {
                           }
                         />
                         <span>
-                          Usable en telemetría (además de su categoría). Entra al bloque del kit sin mudarse a TEL.
+                          Puede usar telemetría. Cuenta en la cantidad equivalente del presupuesto (solo ítems
+                          sin dependencias ni producto final).
                         </span>
                       </label>
                     )}
                   </div>
 
-                  <CatalogItemDependenciesEditor
-                    excludeItemId={modalItem === 'edit' ? itemForm._id : null}
-                    catalogItems={items}
-                    value={itemForm.dependencies}
-                    onChange={(dependencies) => setItemForm((f) => ({ ...f, dependencies }))}
-                    kitMode={isKitItem}
-                    kitConfigMode={itemForm.kitConfigMode || 'LEGACY'}
-                    onNestedKitConfigured={() => load({ fresh: true })}
-                  />
+                  {!isKitItem && (
+                    <label className="chk-row" style={{ marginBottom: 12 }}>
+                      <input
+                        type="checkbox"
+                        checked={itemForm.installFormsEnabled === true}
+                        onChange={(e) =>
+                          setItemForm((f) => ({
+                            ...f,
+                            installFormsEnabled: e.target.checked,
+                            installForms: e.target.checked
+                              ? f.installForms?.length
+                                ? f.installForms
+                                : [emptyInstallForm(1)]
+                              : [],
+                            dependencies: e.target.checked ? [] : f.dependencies,
+                            telemetryEligible: e.target.checked ? false : f.telemetryEligible,
+                          }))
+                        }
+                      />
+                      <span>
+                        Dependencias por <strong>formas de instalación</strong> (ISO / MARCO / …). Si está
+                        desactivado se usa el BOM clásico (marcar/editar qty al agregar).
+                      </span>
+                    </label>
+                  )}
+
+                  {!isKitItem && itemForm.installFormsEnabled ? (
+                    <CatalogInstallFormsEditor
+                      excludeItemId={modalItem === 'edit' ? itemForm._id : null}
+                      catalogItems={items}
+                      forms={itemForm.installForms}
+                      onChange={(installForms) =>
+                        setItemForm((f) => ({ ...f, installForms, telemetryEligible: false }))
+                      }
+                    />
+                  ) : (
+                    <CatalogItemDependenciesEditor
+                      excludeItemId={modalItem === 'edit' ? itemForm._id : null}
+                      catalogItems={items}
+                      value={itemForm.dependencies}
+                      onChange={(dependencies) =>
+                        setItemForm((f) => ({
+                          ...f,
+                          dependencies,
+                          telemetryEligible:
+                            Array.isArray(dependencies) && dependencies.length > 0
+                              ? false
+                              : f.telemetryEligible,
+                        }))
+                      }
+                      kitMode={isKitItem}
+                      kitConfigMode={itemForm.kitConfigMode || 'LEGACY'}
+                      onNestedKitConfigured={() => load({ fresh: true })}
+                      fetchInstallForms={async (itemId) => {
+                        const data = await api.get(`/api/catalog/items/${itemId}/install-forms`);
+                        return data;
+                      }}
+                    />
+                  )}
                 </>
               );
             })()}

@@ -74,7 +74,7 @@ describe('visibilidad financiera del comercial', () => {
     assert.strictEqual(mods.m1, false);
   });
 
-  it('el comercial ve precios unitarios (el cambio de catálogo va por solicitud)', () => {
+  it('el comercial ve precios unitarios de partidas (el cambio de catálogo va por solicitud)', () => {
     const data = sanitizeBudgetItemsResponse(comercialM1, {
       items: [{ id: '1', unitPrice: 100, subtotal: 200, applyAdjustment: true }],
       totals: { lista: 200, listaAdj: 200, listaExempt: 0, activos: 200, consumibles: 0 },
@@ -82,6 +82,48 @@ describe('visibilidad financiera del comercial', () => {
     assert.strictEqual(data.items[0].unitPrice, 100);
     assert.strictEqual(data.items[0].applyAdjustment, true);
     assert.strictEqual(data.totals.lista, 200);
+    assert.strictEqual(data.priceVisibility, 'kit_total_only');
+  });
+
+  it('oculta precios de componentes de kit a comercial y semiadmin; admin sí los ve', () => {
+    const raw = {
+      items: [
+        {
+          id: 'h1',
+          isBundleHeader: true,
+          unitPrice: 1000,
+          subtotal: 1000,
+        },
+        {
+          id: 'c1',
+          isBundleComponent: true,
+          unitPrice: 400,
+          officialUnitPrice: 400,
+          subtotal: 400,
+        },
+        { id: 's1', unitPrice: 50, subtotal: 50 },
+      ],
+      totals: { lista: 1050 },
+    };
+    const com = sanitizeBudgetItemsResponse({ role: 'COMERCIAL' }, raw);
+    const semi = sanitizeBudgetItemsResponse({ role: 'SEMIADMIN' }, raw);
+    const admin = sanitizeBudgetItemsResponse({ role: 'ADMIN' }, raw);
+    const su = sanitizeBudgetItemsResponse({ role: 'SUPERUSER' }, raw);
+
+    assert.strictEqual(com.items[0].unitPrice, 1000);
+    assert.strictEqual(com.items[1].unitPrice, null);
+    assert.strictEqual(com.items[1].officialUnitPrice, null);
+    assert.strictEqual(com.items[1].subtotal, null);
+    assert.strictEqual(com.items[2].unitPrice, 50);
+    assert.strictEqual(com.priceVisibility, 'kit_total_only');
+
+    assert.strictEqual(semi.items[1].unitPrice, null);
+    assert.strictEqual(semi.priceVisibility, 'kit_total_only');
+
+    assert.strictEqual(admin.items[1].unitPrice, 400);
+    assert.strictEqual(admin.priceVisibility, 'full');
+    assert.strictEqual(su.items[1].unitPrice, 400);
+    assert.strictEqual(su.priceVisibility, 'full');
   });
 
   it('oculta ítems no liberados a comercial y semiadmin', () => {

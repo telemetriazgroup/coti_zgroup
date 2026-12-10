@@ -67,6 +67,7 @@ function mapProject(row, viewerId, viewerRole) {
     tc: row.tc != null ? Number(row.tc) : null,
     quotationMarket: row.quotation_market || 'NACIONAL',
     financeParams: row.finance_params,
+    telemetryEnabled: row.telemetry_enabled === true,
     deletedAt: row.deleted_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,

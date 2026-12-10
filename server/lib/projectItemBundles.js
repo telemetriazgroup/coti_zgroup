@@ -10,6 +10,7 @@ const {
   normalizeKitDiscountPct,
   applyKitDiscount,
   validateKitSelection,
+  expandIncludedNestedDefaults,
 } = require('./catalogKit');
 
 async function assertNoOpaqueNestedKits(client, includedLines) {
@@ -398,14 +399,32 @@ async function fetchBundleEditPayload(projectId, bundleId, client = null) {
       ? deps.find((d) => d.childItemId === nestedParentId || d.child?.codigo === nestedParentId)
       : null;
     const label = line.componentGroupLabel || '';
-    const nestedParentCodigo = parentDep?.child?.codigo
-      || (label.startsWith('Anidado — ') ? label.slice('Anidado — '.length) : null);
+    const nestedParentCodigo =
+      parentDep?.child?.codigo ||
+      (label.startsWith('Anidado — ') ? label.replace(/^Anidado — /, '').split(/\s+—\s+/)[0] : null);
+    const nestedParentDescripcion = parentDep?.child?.descripcion || null;
+    const nestedLabel =
+      nestedParentCodigo || nestedParentDescripcion
+        ? nestedParentCodigo && nestedParentDescripcion
+          ? `Anidado — ${nestedParentCodigo} — ${nestedParentDescripcion}`
+          : `Anidado — ${nestedParentCodigo || nestedParentDescripcion}`
+        : label || null;
+    // Si el BOM del padre ya trae este hijo como KIT dep y hay hojas nested:*, no marcar opaco
+    const hasLeavesForThis =
+      isNestedKit &&
+      compRows.some(
+        (r) =>
+          r.component_group_key === `nested:${line.catalogItemId}` ||
+          (line.codigo && r.component_group_key === `nested:${line.codigo}`)
+      );
     enrichedLines.push({
       ...line,
-      isNestedKit,
-      nestedConfigured: isNestedLeaf || line.nestedConfigured === true,
+      isNestedKit: isNestedKit && !hasLeavesForThis,
+      nestedConfigured: isNestedLeaf || hasLeavesForThis || line.nestedConfigured === true,
       nestedParentId: nestedParentId || line.nestedParentId || null,
       nestedParentCodigo: nestedParentCodigo || line.nestedParentCodigo || null,
+      nestedParentDescripcion: nestedParentDescripcion || line.nestedParentDescripcion || null,
+      componentGroupLabel: isNestedLeaf ? nestedLabel || line.componentGroupLabel : line.componentGroupLabel,
       nestedDefault: false,
       depRole:
         parentDep?.role ||
@@ -419,9 +438,17 @@ async function fetchBundleEditPayload(projectId, bundleId, client = null) {
     });
   }
 
+  // Expandir con defaults cualquier KIT opaco que quede (edición sin reconfigurar a mano)
+  const { rows: projM } = await q(`SELECT quotation_market FROM projects WHERE id = $1`, [projectId]);
+  const market = projM[0]?.quotation_market || 'NACIONAL';
+  const finalLines = await expandIncludedNestedDefaults(enrichedLines, mainQty, client, {
+    market,
+  });
+
   return {
     bundleId: bundle.id,
     catalogItemId: bundle.catalog_item_id,
+    rootKitId: bundle.catalog_item_id,
     codigo: bundle.codigo || '',
     kitBaseDesc: bundle.kit_descripcion || '',
     descripcion: bundle.kit_descripcion || bundle.display_name,
@@ -434,7 +461,7 @@ async function fetchBundleEditPayload(projectId, bundleId, client = null) {
     unitPrice: bundle.unit_price != null ? Number(bundle.unit_price) : 0,
     discountPct: bundle.discount_pct != null ? Number(bundle.discount_pct) : 0,
     telemetryEnabled: bundle.telemetry_enabled === true,
-    lines: enrichedLines,
+    lines: finalLines,
   };
 }
 

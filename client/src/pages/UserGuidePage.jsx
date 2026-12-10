@@ -226,7 +226,7 @@ export function UserGuidePage() {
                 'M2: parámetros de arriendo CP (plazos, ROA, merma, etc.) y renta al cliente.',
                 'M3: plazos LP, tasas TEA, cuotas, fases F1/F2 y utilidades por fase.',
                 'M4: meses operativos/standby, regla de oro y tabla a 5 años.',
-                'M5 (panel gerencial): comparativa CP vs LP en el horizonte en meses que indiques; el veredicto y las cifras coinciden con el PDF Gerencia.',
+                'M5 (panel gerencial): solo ADMIN / SUPERUSER. Comparativa CP vs LP; coincide con el PDF Gerencia.',
               ]}
             />
 
@@ -243,7 +243,13 @@ export function UserGuidePage() {
                 resúmenes referenciales en algunos acordeones.
               </p>
             )}
-            {(isCommercial || isAdmin || isSemi) && (
+            {(isCommercial || isSemi) && (
+              <p className="guide-note">
+                En corto y largo plazo solo puede editar el <strong>plazo</strong>; el resto de parámetros lo
+                define administración. No verá el panel M5 ni el PDF Gerencia.
+              </p>
+            )}
+            {isAdmin && (
               <p className="guide-note">
                 Consejo: deja el M5 alineado (horizonte en meses) antes de generar el PDF Gerencia para que el
                 informe coincida con lo que revisaste en pantalla.
@@ -254,13 +260,12 @@ export function UserGuidePage() {
           <GuideSection id="pdf" title="Exportar PDF (reporte de cotización)">
             <p>
               Desde el presupuesto, si tienes permiso de escritura, aparece el bloque <strong>Exportar PDF</strong>.
-              ADMIN, SEMIADMIN y SUPERUSER pueden generar <strong>Gerencia</strong> y <strong>Cliente</strong>. El
-              comercial solo el PDF Cliente.
+              Solo <strong>ADMIN</strong> y <strong>SUPERUSER</strong> generan <strong>Gerencia</strong> (incluye
+              M5). SEMIADMIN y comercial generan el PDF <strong>Cliente</strong>.
             </p>
             <Steps
               items={[
-                'Revisa el bloque M5 en módulos financieros para que coincida con lo que quieres en el informe.',
-                'Pulsa «PDF Gerencia» para un documento con presupuesto, análisis M1–M5 y panel gerencial.',
+                'ADMIN/SUPERUSER: revisa M5 y pulsa «PDF Gerencia» para el informe completo con panel gerencial.',
                 'Pulsa «PDF Cliente» para una versión con totales y referencias comerciales, sin datos internos sensibles (ROA, spreads, etc.).',
                 'Espera a que termine la generación (mensaje de estado); al completarse se descargará el archivo.',
               ]}

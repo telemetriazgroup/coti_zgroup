@@ -13,6 +13,10 @@ describe('permisos financieros por rol', () => {
     assert.strictEqual(financeEditableKeys({ role: 'ADMIN' }), null);
   });
 
+  it('comercial no edita params financieros vía financeEditableKeys del server', () => {
+    assert.deepStrictEqual(financeEditableKeys({ role: 'COMERCIAL' }), []);
+  });
+
   it('semiadmin solo persiste plazos CP/LP y moneda de vista', () => {
     const patch = pickSemiAdminFinancePatch({
       adjPct: 8,
@@ -25,6 +29,7 @@ describe('permisos financieros por rol', () => {
       estOp: 12,
       cmpPeriod: 60,
       commercialShowCp: true,
+      lpVariantsEnabled: true,
     });
     assert.deepStrictEqual(patch, {
       cpPlazo: 9,

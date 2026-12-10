@@ -9,6 +9,8 @@ import {
   DEFAULT_FINANCE_PARAMS,
   frenchPayment,
   buildAmortizationSchedule,
+  findLpVariant,
+  resolveLpParamsForPlazo,
 } from '../shared/finance-engine.js';
 
 describe('finance-engine — defaults y M1', () => {
@@ -92,13 +94,15 @@ describe('finance-engine — M2 corto plazo', () => {
     assert.ok(m2.cpRoa > m2.cpRoaBase);
   });
 
-  it('no baja ROA por debajo del predeterminado si el plazo es largo', () => {
+  it('no baja ROA por debajo del predeterminado si ya cumple la meta de PE', () => {
     const { m2 } = computeFinance({
       baseLista: 10000,
-      params: { cpRoa: 50, cpPlazo: 36, cpPeMaxPct: 50, cpVida: 60, cpMerma: 0, cpOp: 0 },
+      params: { cpRoa: 80, cpPlazo: 12, cpPeMaxPct: 50, cpVida: 60, cpMerma: 0, cpOp: 0 },
     });
-    assert.strictEqual(m2.cpPaybackTargetMonths, 54);
-    assert.strictEqual(m2.cpRoa, 50);
+    assert.strictEqual(m2.cpPlazo, 12);
+    assert.strictEqual(m2.cpPaybackTargetMonths, 18);
+    assert.ok(m2.peMeses <= m2.cpPaybackTargetMonths);
+    assert.strictEqual(m2.cpRoa, 80);
     assert.strictEqual(m2.cpRoaAutoRaised, false);
   });
 
@@ -147,6 +151,52 @@ describe('finance-engine — M3 largo plazo', () => {
       params: { lpMargen: -5 },
     });
     assert.strictEqual(m3.lpMargenNegativo, true);
+  });
+
+  it('variantes LP: aplica margen distinto según plazo', () => {
+    const params = {
+      adjPct: 0,
+      lpN: 12,
+      lpNContrato: 12,
+      lpForm: 0,
+      lpTeaBanco: 0,
+      lpMargen: 30,
+      lpOp: 0,
+      lpVariantsEnabled: true,
+      lpVariants: [
+        {
+          id: 'v12',
+          label: '12-18',
+          plazos: [12, 18],
+          lpMargen: 20,
+          lpOp: 0,
+          lpForm: 0,
+          lpTeaBanco: 0,
+        },
+        {
+          id: 'v24',
+          label: '24-30',
+          plazos: [24, 30],
+          lpMargen: 40,
+          lpOp: 0,
+          lpForm: 0,
+          lpTeaBanco: 0,
+        },
+      ],
+    };
+    assert.strictEqual(findLpVariant(params, 12)?.id, 'v12');
+    assert.strictEqual(resolveLpParamsForPlazo(params, 12).lpMargen, 20);
+    assert.strictEqual(resolveLpParamsForPlazo(params, 36).lpMargen, 30);
+
+    const a = computeFinance({ baseLista: 12000, params: { ...params, lpN: 12 } });
+    const b = computeFinance({ baseLista: 12000, params: { ...params, lpN: 24, lpNContrato: 24 } });
+    const c = computeFinance({ baseLista: 12000, params: { ...params, lpN: 36, lpNContrato: 36 } });
+    assert.strictEqual(a.m3.lpVariantId, 'v12');
+    assert.strictEqual(b.m3.lpVariantId, 'v24');
+    assert.strictEqual(c.m3.lpVariantId, null);
+    assert.ok(Math.abs(a.m3.lpMargenPct - 20) < 1e-9);
+    assert.ok(Math.abs(b.m3.lpMargenPct - 40) < 1e-9);
+    assert.ok(Math.abs(c.m3.lpMargenPct - 30) < 1e-9);
   });
 
   it('amortización: último saldo residual pequeño', () => {

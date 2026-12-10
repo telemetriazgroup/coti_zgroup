@@ -3428,6 +3428,60 @@ select.form-input {
   display: flex;
   justify-content: flex-end;
 }
+.lp-variants {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-dim);
+}
+.lp-variants__enable {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  color: var(--text);
+}
+.lp-variants__hint {
+  margin: 6px 0 10px;
+  font-size: 11px;
+  line-height: 1.45;
+}
+.lp-variants__list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.lp-variants__card {
+  padding: 12px;
+  border: 1px solid var(--border-dim);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.lp-variants__card-hdr {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 10px;
+}
+.lp-variants__card-hdr .form-input {
+  flex: 1;
+  min-width: 0;
+}
+.lp-variants__plazos {
+  margin-bottom: 10px;
+}
+.lp-variants__plazos-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-top: 6px;
+}
+.lp-variants__plazo {
+  font-size: 12px;
+}
+.fin-grid--2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
 /* M1 Venta directa: un bloque a ancho completo, input cómodo */
 .fin-grid--m1 {
   grid-template-columns: minmax(0, 1fr);
@@ -4230,6 +4284,34 @@ select.form-input {
   letter-spacing: 0.06em;
   text-transform: uppercase;
 }
+.fin-panel__save-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: 0 -6px 16px rgba(0, 0, 0, 0.28);
+}
+[data-theme='light'] .fin-panel__save-bar {
+  box-shadow: 0 -6px 16px rgba(15, 23, 42, 0.1);
+}
+.fin-panel__save-hint {
+  font-size: 11px;
+  color: var(--amber);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.fin-panel__save-bar .budget-fin-update {
+  padding: 8px 14px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
 .budget-fin-meta__btn {
   width: 32px;
   height: 32px;
@@ -4317,6 +4399,34 @@ select.form-input {
 }
 .budget-panel--table .data-table tbody tr.budget-row--kit-header td {
   filter: brightness(1.12);
+}
+.budget-kit-expand-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 8px;
+  padding: 2px 7px;
+  border: 1px solid var(--border-dim);
+  border-radius: 4px;
+  background: rgba(0, 229, 255, 0.06);
+  color: var(--cyan);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  vertical-align: middle;
+}
+.budget-kit-expand-btn:hover {
+  border-color: rgba(0, 229, 255, 0.45);
+  background: rgba(0, 229, 255, 0.12);
+}
+.budget-kit-expand-btn__n {
+  opacity: 0.75;
+  font-variant-numeric: tabular-nums;
+}
+.budget-kit-expand-btn__n::before {
+  content: '·';
+  margin-right: 3px;
+  opacity: 0.5;
 }
 .budget-kit-zona-tag {
   background: rgba(0, 229, 255, 0.12);

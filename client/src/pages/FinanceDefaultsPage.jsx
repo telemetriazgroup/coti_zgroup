@@ -1,6 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { api } from '../lib/api';
-import { mergeFinanceParams } from '@shared/finance-engine.js';
+import {
+  mergeFinanceParams,
+  CP_PLAZO_OPTIONS,
+  LP_PLAZO_OPTIONS,
+} from '@shared/finance-engine.js';
+import { LpVariantsEditor } from '../components/finance/LpVariantsEditor';
 
 const MARKETS = ['NACIONAL', 'INTERNACIONAL'];
 
@@ -29,7 +34,12 @@ const SECTIONS = [
     tone: 'amber',
     enableKey: 'enableCp',
     fields: [
-      { key: 'cpPlazo', label: 'Plazo contrato (meses)', type: 'number' },
+      {
+        key: 'cpPlazo',
+        label: 'Plazo contrato (meses)',
+        type: 'select',
+        options: CP_PLAZO_OPTIONS.map((m) => ({ value: String(m), label: `${m} meses` })),
+      },
       { key: 'cpVida', label: 'Vida útil (meses)', type: 'number' },
       { key: 'cpOp', label: 'Gtos. op. %', type: 'number', step: 0.5 },
       { key: 'cpRoa', label: 'ROA %', type: 'number', step: 0.5 },
@@ -43,12 +53,20 @@ const SECTIONS = [
     tone: 'green',
     enableKey: 'enableLp',
     fields: [
-      { key: 'lpN', label: 'Plazo préstamo (meses)', type: 'number' },
+      {
+        key: 'lpN',
+        label: 'Plazo préstamo (meses)',
+        type: 'select',
+        options: LP_PLAZO_OPTIONS.map((m) => ({ value: String(m), label: `${m} meses` })),
+      },
       { key: 'lpNContrato', label: 'Plazo contrato (meses)', type: 'number' },
       { key: 'lpVida', label: 'Vida útil (meses)', type: 'number' },
       { key: 'lpTeaBanco', label: 'TEA banco %', type: 'number', step: 0.1 },
       { key: 'lpMargen', label: 'Margen ZGROUP %', type: 'number', step: 0.5 },
       { key: 'lpOp', label: 'Gtos. op. %', type: 'number', step: 0.5 },
+      { key: 'lpForm', label: 'Formalización USD', type: 'number', step: 1 },
+      { key: 'lpPostPct', label: 'Renta post % F1', type: 'number', step: 1 },
+      { key: 'lpFondoRep', label: 'Fondo rep. %', type: 'number', step: 0.5 },
     ],
   },
   {
@@ -81,11 +99,14 @@ function normalizeByMarket(raw) {
 
 function FieldControl({ field, value, onChange }) {
   if (field.type === 'select') {
+    const isNumeric = field.key === 'cpPlazo' || field.key === 'lpN';
     return (
       <select
         className="form-input mono"
-        value={value || 'margin'}
-        onChange={(e) => onChange(e.target.value)}
+        value={value != null && value !== '' ? String(value) : field.options[0]?.value || 'margin'}
+        onChange={(e) =>
+          onChange(isNumeric ? parseInt(e.target.value, 10) || 0 : e.target.value)
+        }
       >
         {field.options.map((o) => (
           <option key={o.value} value={o.value}>
@@ -106,7 +127,7 @@ function FieldControl({ field, value, onChange }) {
   );
 }
 
-function MarketPanel({ market, values, onChange }) {
+function MarketPanel({ market, values, onPatch }) {
   return (
     <section className="fin-defaults-market">
       <header className="fin-defaults-market__hdr">
@@ -130,7 +151,7 @@ function MarketPanel({ market, values, onChange }) {
                     <input
                       type="checkbox"
                       checked={enabled}
-                      onChange={(e) => onChange(sec.enableKey, e.target.checked)}
+                      onChange={(e) => onPatch({ [sec.enableKey]: e.target.checked })}
                     />
                     <span className="fin-defaults-sec__title">{sec.title}</span>
                   </label>
@@ -150,11 +171,17 @@ function MarketPanel({ market, values, onChange }) {
                       <FieldControl
                         field={f}
                         value={values?.[f.key]}
-                        onChange={(v) => onChange(f.key, v)}
+                        onChange={(v) => onPatch({ [f.key]: v })}
                       />
                     </label>
                   ))}
                 </div>
+                {sec.id === 'lp' && (
+                  <LpVariantsEditor
+                    params={values}
+                    onChange={(next) => onPatch(next)}
+                  />
+                )}
               </div>
             </div>
           );
@@ -208,12 +235,12 @@ export function FinanceDefaultsPage() {
     }
   }
 
-  function setKey(market, key, value) {
+  function patchMarket(market, next) {
     setForm((prev) => ({
       ...prev,
       [market]: {
         ...(prev[market] || {}),
-        [key]: value,
+        ...next,
       },
     }));
   }
@@ -224,7 +251,8 @@ export function FinanceDefaultsPage() {
         <h1 className="page-title">Parámetros financieros predeterminados</h1>
         <p className="page-sub muted">
           Solo admin y superusuario. Cada proyecto nuevo copia la configuración de su mercado
-          (`NACIONAL` o `INTERNACIONAL`). El semiadmin solo puede editar plazos en cada cotización.
+          (`NACIONAL` o `INTERNACIONAL`). Comercial y semiadmin solo editan el plazo en cada
+          cotización; pueden definir variantes LP por plazos (p. ej. 12–18 vs 24–30).
         </p>
       </div>
       {err && (
@@ -247,7 +275,7 @@ export function FinanceDefaultsPage() {
                 key={market}
                 market={market}
                 values={form[market]}
-                onChange={(key, value) => setKey(market, key, value)}
+                onPatch={(next) => patchMarket(market, next)}
               />
             ))}
           </div>

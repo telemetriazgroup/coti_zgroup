@@ -924,6 +924,89 @@ router.post('/:id/restore', requireRole('SUPERUSER'), async (req, res) => {
   }
 });
 
+// ─── GET /api/projects/:id/telemetry ───────────────────────────
+router.get('/:id/telemetry', async (req, res) => {
+  try {
+    const { rows } = await pool.query(`${PROJECT_SELECT} WHERE p.id = $3`, [
+      req.user.id,
+      req.user.role,
+      req.params.id,
+    ]);
+    if (!rows[0]) {
+      return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Proyecto no encontrado' } });
+    }
+    const shareCtx = await loadProjectAccessContext(req.user, rows[0]);
+    if (!canReadProject(req.user, rows[0], shareCtx)) {
+      return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Acceso denegado' } });
+    }
+    const { getProjectTelemetryState } = require('../lib/projectTelemetry');
+    const data = await getProjectTelemetryState(req.params.id);
+    return res.json({ success: true, data });
+  } catch (err) {
+    console.error('[PROJECTS] telemetry get:', err);
+    return res.status(500).json({ success: false, error: { code: 'SERVER_ERROR', message: 'Error interno' } });
+  }
+});
+
+// ─── PUT /api/projects/:id/telemetry — activar/configurar a nivel presupuesto
+router.put(
+  '/:id/telemetry',
+  [
+    body('enabled').isBoolean(),
+    body('selectedOptionIds').optional().isArray(),
+    body('lines').optional().isArray(),
+  ],
+  async (req, res) => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: errors.array()[0].msg },
+      });
+    }
+    try {
+      const { rows } = await pool.query(`${PROJECT_SELECT} WHERE p.id = $3`, [
+        req.user.id,
+        req.user.role,
+        req.params.id,
+      ]);
+      if (!rows[0]) {
+        return res.status(404).json({
+          success: false,
+          error: { code: 'NOT_FOUND', message: 'Proyecto no encontrado' },
+        });
+      }
+      const shareCtx = await loadProjectAccessContext(req.user, rows[0]);
+      if (!canWriteProject(req.user, rows[0], shareCtx)) {
+        return res.status(403).json({
+          success: false,
+          error: { code: 'FORBIDDEN', message: 'Acceso denegado' },
+        });
+      }
+      const { setProjectTelemetry } = require('../lib/projectTelemetry');
+      const data = await setProjectTelemetry(
+        req.params.id,
+        {
+          enabled: req.body.enabled === true,
+          selectedOptionIds: req.body.selectedOptionIds || [],
+          lines: req.body.lines || null,
+        },
+        req.user.id
+      );
+      return res.json({ success: true, data });
+    } catch (err) {
+      const code = err.code || 'SERVER_ERROR';
+      const status =
+        typeof code === 'string' && code.startsWith('TELEMETRY') ? 400 : 500;
+      if (status === 500) console.error('[PROJECTS] telemetry put:', err);
+      return res.status(status).json({
+        success: false,
+        error: { code, message: err.message || 'Error al guardar telemetría' },
+      });
+    }
+  }
+);
+
 // ─── GET /api/projects/:id ─────────────────────────────────────
 router.get('/:id', async (req, res) => {
   try {

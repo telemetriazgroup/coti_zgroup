@@ -20,6 +20,7 @@ import { AdminGroupsPage } from './pages/AdminGroupsPage';
 import { MeasuresPage } from './pages/MeasuresPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { FinanceDefaultsPage } from './pages/FinanceDefaultsPage';
+import { TelemetryPage } from './pages/TelemetryPage';
 
 function RequireAuth() {
   const { user, ready } = useAuth();
@@ -144,6 +145,7 @@ export function App() {
           </Route>
           <Route element={<RequireFullAdmin />}>
             <Route path="finance-defaults" element={<FinanceDefaultsPage />} />
+            <Route path="telemetry" element={<TelemetryPage />} />
           </Route>
         </Route>
       </Route>

@@ -3,9 +3,72 @@
 const TELEMETRY_PREFIX = 'TEL';
 const TELEMETRY_GROUP_KEY = 'telemetry';
 const TELEMETRY_GROUP_LABEL = 'Telemetría';
+/** Un solo bloque anidado en el modal de zona (todas las líneas TEL comparten este sort). */
+const TELEMETRY_GROUP_SORT = 1000;
 
 function isTelemetryGroupKey(key) {
   return String(key || '') === TELEMETRY_GROUP_KEY;
+}
+
+/**
+ * «Puede usar telemetría» solo en hojas: no kit/PF, no categoría TEL, sin dependencias propias.
+ * @param {{ isKit?: boolean, isTelemetryCategory?: boolean, dependencyCount?: number }} opts
+ */
+function canMarkTelemetryEligible(opts = {}) {
+  if (opts.isKit === true || opts.isTelemetryCategory === true) {
+    return {
+      ok: false,
+      code: 'TELEMETRY_ELIGIBLE_INVALID',
+      message:
+        '«Puede usar telemetría» solo aplica a ítems que no son producto final ni de la categoría Telemetría',
+    };
+  }
+  if (Number(opts.dependencyCount) > 0) {
+    return {
+      ok: false,
+      code: 'TELEMETRY_ELIGIBLE_INVALID',
+      message: '«Puede usar telemetría» solo aplica a ítems sin dependencias',
+    };
+  }
+  return { ok: true };
+}
+
+/**
+ * Suma qty de líneas (presupuesto o zona) cuyo catálogo es elegible.
+ * Excluye el bloque telemetría y cabeceras/opacos de kit anidado.
+ * @param {Array} lines
+ * @param {Set<string>|Map<string, boolean>} eligibleIds — ids con telemetry_eligible
+ */
+function sumEquivalentTelemetryQty(lines, eligibleIds) {
+  const has = (id) => {
+    if (!id) return false;
+    if (eligibleIds instanceof Set) return eligibleIds.has(id);
+    if (eligibleIds instanceof Map) return eligibleIds.get(id) === true;
+    return !!eligibleIds?.[id];
+  };
+  let n = 0;
+  for (const line of lines || []) {
+    if (line?.included === false) continue;
+    if (isTelemetryGroupKey(line?.componentGroupKey)) continue;
+    if (line?.isNestedKit === true) continue;
+    if (line?.isBundleHeader === true || line?.is_bundle_header === true) continue;
+    if (!has(line?.catalogItemId)) continue;
+    const q = Number(line.qty);
+    if (Number.isFinite(q) && q > 0) n += q;
+  }
+  return Math.round(n * 1000) / 1000;
+}
+
+/**
+ * Cantidad según modo de plantilla.
+ * @param {'ONE'|'EQUIV'|'ZONE'} qtyMode
+ * @param {{ equivalentQty?: number, zoneCount?: number }} ctx
+ */
+function resolveTelemetryQty(qtyMode, ctx = {}) {
+  const mode = String(qtyMode || 'ONE').toUpperCase();
+  if (mode === 'EQUIV') return Math.max(0, Number(ctx.equivalentQty) || 0);
+  if (mode === 'ZONE') return Math.max(0, Number(ctx.zoneCount) || 0);
+  return 1;
 }
 
 /**
@@ -52,7 +115,11 @@ module.exports = {
   TELEMETRY_PREFIX,
   TELEMETRY_GROUP_KEY,
   TELEMETRY_GROUP_LABEL,
+  TELEMETRY_GROUP_SORT,
   isTelemetryGroupKey,
+  canMarkTelemetryEligible,
+  sumEquivalentTelemetryQty,
+  resolveTelemetryQty,
   prefixReservedForTelemetry,
   applyTelemetryFlag,
 };

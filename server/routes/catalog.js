@@ -34,12 +34,17 @@ const {
 } = require('../lib/catalogCategoryLifecycle');
 const { normalizeBool, regularizeCatalogActiveFlags } = require('../lib/catalogNormalize');
 const { assertUniqueDescription } = require('../lib/catalogItemUniqueness');
-const { prefixReservedForTelemetry } = require('../lib/telemetry');
+const { prefixReservedForTelemetry, canMarkTelemetryEligible } = require('../lib/telemetry');
 const {
   fetchDirectDependencies,
   setItemDependencies,
   resolveDependencyBundle,
 } = require('../lib/catalogItemDependencies');
+const {
+  fetchInstallForms,
+  setItemInstallForms,
+  clearItemInstallForms,
+} = require('../lib/catalogInstallForms');
 const {
   isKitCategory,
   recalcKitItemPrice,
@@ -138,6 +143,7 @@ function mapItem(row) {
     intlPriceAdjustPct:
       row.intl_price_adjust_pct != null ? Number(row.intl_price_adjust_pct) : null,
     kitConfigMode: isKit ? kitConfigMode : null,
+    installFormsEnabled: row.install_forms_enabled === true,
     released: row.released !== false,
     active: normalizeBool(row.active, true),
     sortOrder: row.sort_order,
@@ -902,7 +908,23 @@ router.post('/items', requireRole(...CATALOG_WRITE_ROLES), itemBody, async (req,
     }
 
     const isKitCat = cat.is_kit_category === true;
-    const telemetryEligible = cat.is_telemetry_category === true ? false : req.body.telemetryEligible === true;
+    const wantsTelemetryEligible =
+      cat.is_telemetry_category === true ? false : req.body.telemetryEligible === true;
+    const depsForCreate = Array.isArray(req.body.dependencies) ? req.body.dependencies : [];
+    if (wantsTelemetryEligible) {
+      const elig = canMarkTelemetryEligible({
+        isKit: isKitCat,
+        isTelemetryCategory: cat.is_telemetry_category === true,
+        dependencyCount: depsForCreate.length,
+      });
+      if (!elig.ok) {
+        return res.status(400).json({
+          success: false,
+          error: { code: elig.code, message: elig.message },
+        });
+      }
+    }
+    const telemetryEligible = wantsTelemetryEligible && depsForCreate.length === 0 && !isKitCat;
     const priceToInsert = isKitCat ? 0 : unitPrice;
     const dualFields = resolveDualPriceFields({
       isKit: isKitCat,
@@ -948,6 +970,12 @@ router.post('/items', requireRole(...CATALOG_WRITE_ROLES), itemBody, async (req,
           success: false,
           error: { code: depErr.code || 'INVALID_DEPS', message: depErr.message },
         });
+      }
+      if (req.body.dependencies.length > 0) {
+        await pool.query(`UPDATE catalog_items SET telemetry_eligible = false WHERE id = $1`, [
+          rows[0].id,
+        ]);
+        rows[0].telemetry_eligible = false;
       }
     }
     if (isKitCat) {
@@ -1091,9 +1119,46 @@ router.put('/items/:id', requireRole(...CATALOG_WRITE_ROLES), [param('id').isUUI
       fields.push(`intl_price_adjust_pct = $${i++}`);
       vals.push(dualFields.intlPriceAdjustPct);
     }
-    if (telemetryEligible !== undefined || isTelemetryItemCat) {
+    let nextTelemetryEligible;
+    if (isTelemetryItemCat || isKitItemCat) {
+      nextTelemetryEligible = false;
+    } else if (telemetryEligible !== undefined) {
+      const depCountPreview = Array.isArray(req.body.dependencies)
+        ? req.body.dependencies.length
+        : Number(cur[0].dependency_count) || 0;
+      // dependency_count no está en cur; se calcula si piden eligible
+      let depCount = depCountPreview;
+      if (!Array.isArray(req.body.dependencies)) {
+        const { rows: dc } = await pool.query(
+          `SELECT COUNT(*)::int AS n FROM catalog_item_dependencies WHERE parent_item_id = $1`,
+          [req.params.id]
+        );
+        depCount = dc[0]?.n || 0;
+      }
+      if (telemetryEligible === true) {
+        const elig = canMarkTelemetryEligible({
+          isKit: false,
+          isTelemetryCategory: false,
+          dependencyCount: depCount,
+        });
+        if (!elig.ok) {
+          return res.status(400).json({
+            success: false,
+            error: { code: elig.code, message: elig.message },
+          });
+        }
+      }
+      nextTelemetryEligible = telemetryEligible === true && depCount === 0;
+    }
+    if (nextTelemetryEligible !== undefined || isTelemetryItemCat || isKitItemCat) {
       fields.push(`telemetry_eligible = $${i++}`);
-      vals.push(isTelemetryItemCat ? false : telemetryEligible === true);
+      vals.push(
+        isTelemetryItemCat || isKitItemCat
+          ? false
+          : nextTelemetryEligible !== undefined
+            ? nextTelemetryEligible
+            : false
+      );
     }
     if (sortOrder !== undefined) {
       fields.push(`sort_order = $${i++}`);
@@ -1192,6 +1257,11 @@ router.put('/items/:id', requireRole(...CATALOG_WRITE_ROLES), [param('id').isUUI
           success: false,
           error: { code: depErr.code || 'INVALID_DEPS', message: depErr.message },
         });
+      }
+      if (Array.isArray(req.body.dependencies) && req.body.dependencies.length > 0) {
+        await pool.query(`UPDATE catalog_items SET telemetry_eligible = false WHERE id = $1`, [
+          req.params.id,
+        ]);
       }
       const kitCheck = await assertKitDependencies(req.params.id);
       if (!kitCheck.ok) {
@@ -1388,9 +1458,17 @@ router.get('/items/:id/dependency-bundle', requireAuth, [param('id').isUUID()], 
       });
     }
     const qty = req.query.qty != null ? Number(req.query.qty) : 1;
-    const bundle = await resolveDependencyBundle(req.params.id, qty);
+    const formId =
+      req.query.formId && uuidValidate(req.query.formId) ? req.query.formId : null;
+    const bundle = await resolveDependencyBundle(req.params.id, qty, null, { formId });
     if (!bundle) {
       return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Ítem no encontrado' } });
+    }
+    if (bundle.errorCode === 'FORMS_REQUIRED') {
+      return res.status(400).json({
+        success: false,
+        error: { code: bundle.errorCode, message: bundle.message },
+      });
     }
     const lines = await applyProjectMarketToLines(req, bundle.lines || []);
     return res.json({
@@ -1402,6 +1480,110 @@ router.get('/items/:id/dependency-bundle', requireAuth, [param('id').isUUID()], 
     return res.status(500).json({ success: false, error: { code: 'SERVER_ERROR', message: 'Error interno' } });
   }
 });
+
+// ─── GET /api/catalog/items/:id/install-forms ──────────────────
+router.get('/items/:id/install-forms', requireAuth, [param('id').isUUID()], async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT id, install_forms_enabled FROM catalog_items WHERE id = $1`,
+      [req.params.id]
+    );
+    if (!rows[0]) {
+      return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Ítem no encontrado' } });
+    }
+    const forms = await fetchInstallForms(req.params.id, null, { includeInactive: true });
+    const deps = await fetchDirectDependencies(req.params.id);
+    const formsWithDeps = forms.map((f) => ({
+      ...f,
+      dependencies: deps
+        .filter((d) => d.installFormId === f.id)
+        .map((d) => ({
+          childItemId: d.childItemId,
+          qty: d.qty,
+          child: d.child,
+        })),
+    }));
+    return res.json({
+      success: true,
+      data: {
+        installFormsEnabled: rows[0].install_forms_enabled === true,
+        forms: formsWithDeps,
+        defaultFormId: forms.find((f) => f.isDefault)?.id || forms[0]?.id || null,
+      },
+    });
+  } catch (err) {
+    console.error('[CATALOG] install-forms get:', err);
+    return res.status(500).json({ success: false, error: { code: 'SERVER_ERROR', message: 'Error interno' } });
+  }
+});
+
+// ─── PUT /api/catalog/items/:id/install-forms ──────────────────
+router.put(
+  '/items/:id/install-forms',
+  requireRole(...CATALOG_WRITE_ROLES),
+  [param('id').isUUID(), body('enabled').isBoolean(), body('forms').optional().isArray()],
+  async (req, res) => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: errors.array()[0].msg },
+      });
+    }
+    try {
+      const { rows: item } = await pool.query(
+        `SELECT i.id, c.is_kit_category FROM catalog_items i
+         JOIN catalog_categories c ON c.id = i.category_id WHERE i.id = $1`,
+        [req.params.id]
+      );
+      if (!item[0]) {
+        return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Ítem no encontrado' } });
+      }
+      if (item[0].is_kit_category) {
+        return res.status(400).json({
+          success: false,
+          error: {
+            code: 'KIT_NO_INSTALL_FORMS',
+            message: 'Las formas de instalación no aplican a productos finales (kits)',
+          },
+        });
+      }
+      const enabled = req.body.enabled === true;
+      if (!enabled) {
+        await clearItemInstallForms(req.params.id);
+        await invalidateCatalogCache();
+        return res.json({
+          success: true,
+          data: { installFormsEnabled: false, forms: [] },
+        });
+      }
+      await setItemInstallForms(req.params.id, req.body.forms || []);
+      await invalidateCatalogCache();
+      const forms = await fetchInstallForms(req.params.id, null, { includeInactive: true });
+      const deps = await fetchDirectDependencies(req.params.id);
+      const formsWithDeps = forms.map((f) => ({
+        ...f,
+        dependencies: deps
+          .filter((d) => d.installFormId === f.id)
+          .map((d) => ({ childItemId: d.childItemId, qty: d.qty, child: d.child })),
+      }));
+      return res.json({
+        success: true,
+        data: {
+          installFormsEnabled: true,
+          forms: formsWithDeps,
+          defaultFormId: forms.find((f) => f.isDefault)?.id || forms[0]?.id || null,
+        },
+      });
+    } catch (err) {
+      if (err.code) {
+        return res.status(400).json({ success: false, error: { code: err.code, message: err.message } });
+      }
+      console.error('[CATALOG] install-forms put:', err);
+      return res.status(500).json({ success: false, error: { code: 'SERVER_ERROR', message: 'Error interno' } });
+    }
+  }
+);
 
 // ─── PUT /api/catalog/items/:id/dependencies ───────────────────
 router.put(
@@ -1427,6 +1609,11 @@ router.put(
         return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Ítem no encontrado' } });
       }
       const count = await setItemDependencies(req.params.id, req.body.dependencies);
+      if (Array.isArray(req.body.dependencies) && req.body.dependencies.length > 0) {
+        await pool.query(`UPDATE catalog_items SET telemetry_eligible = false WHERE id = $1`, [
+          req.params.id,
+        ]);
+      }
       const kitCheck = await assertKitDependencies(req.params.id);
       if (!kitCheck.ok) {
         return res.status(400).json({ success: false, error: { code: kitCheck.code, message: kitCheck.message } });

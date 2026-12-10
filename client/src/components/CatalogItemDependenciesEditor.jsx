@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { SearchableSelect } from './SearchableSelect';
 import { CatalogNestedKitConfigModal } from './CatalogNestedKitConfigModal';
 import { computeKitPriceRangeRecursive, formatKitPriceRange } from '@shared/kitPriceRange.cjs';
@@ -12,6 +12,7 @@ function emptyRow(role = 'OPTION') {
     optionGroupLabel: '',
     optionGroupSort: '0',
     isDefault: false,
+    childInstallFormId: '',
   };
 }
 
@@ -35,6 +36,46 @@ function itemPrice(catalogItems, id) {
   return it?.unitPrice != null ? Number(it.unitPrice) : 0;
 }
 
+function formTotalFromCache(formsCache, childItemId, formId) {
+  const entry = formsCache[childItemId];
+  if (!entry?.forms?.length) return null;
+  const f =
+    (formId && entry.forms.find((x) => x.id === formId)) ||
+    entry.forms.find((x) => x.id === entry.defaultFormId) ||
+    entry.forms[0];
+  return f?.total != null ? Number(f.total) : null;
+}
+
+function computeFormTotals(formsPayload, baseUnitPrice) {
+  const forms = (formsPayload?.forms || []).map((f) => {
+    const deps = f.dependencies || [];
+    let total = Number(baseUnitPrice) || 0;
+    for (const d of deps) {
+      total += (Number(d.qty) || 1) * (Number(d.child?.unitPrice) || 0);
+    }
+    return {
+      id: f.id,
+      code: f.code,
+      label: f.label,
+      isDefault: f.isDefault === true,
+      total: Math.round(total * 100) / 100,
+      depCount: deps.length,
+    };
+  });
+  const defaultFormId =
+    formsPayload?.defaultFormId ||
+    forms.find((f) => f.isDefault)?.id ||
+    forms[0]?.id ||
+    null;
+  return {
+    installFormsEnabled: formsPayload?.installFormsEnabled === true && forms.length > 0,
+    forms,
+    defaultFormId,
+    minTotal: forms.length ? Math.min(...forms.map((f) => f.total)) : null,
+    maxTotal: forms.length ? Math.max(...forms.map((f) => f.total)) : null,
+  };
+}
+
 /** Editor de dependencias de ítem (componentes BOM). Soporta LEGACY y BUILDER. */
 export function CatalogItemDependenciesEditor({
   excludeItemId,
@@ -45,10 +86,12 @@ export function CatalogItemDependenciesEditor({
   kitMode = false,
   kitConfigMode = 'LEGACY',
   onNestedKitConfigured,
+  fetchInstallForms,
 }) {
   const builder = kitMode && String(kitConfigMode).toUpperCase() === 'BUILDER';
   const rows = value?.length ? value : [];
   const [nestedConfig, setNestedConfig] = useState(null); // { id, codigo, descripcion, kitConfigMode }
+  const [formsCache, setFormsCache] = useState({}); // childItemId -> { forms, defaultFormId, ... }
 
   const options = useMemo(() => {
     const used = new Set((value || []).map((d) => d.childItemId).filter(Boolean));
@@ -68,6 +111,53 @@ export function CatalogItemDependenciesEditor({
     return (catalogItems || []).find((x) => x.id === id) || null;
   }
 
+  async function loadFormsFor(childItemId) {
+    if (!childItemId || !fetchInstallForms) return null;
+    if (formsCache[childItemId]) return formsCache[childItemId];
+    const it = findCatalogItem(childItemId);
+    if (it && it.installFormsEnabled !== true) {
+      const empty = { installFormsEnabled: false, forms: [], defaultFormId: null };
+      setFormsCache((prev) => ({ ...prev, [childItemId]: empty }));
+      return empty;
+    }
+    try {
+      const data = await fetchInstallForms(childItemId);
+      const base = itemPrice(catalogItems, childItemId);
+      const computed = computeFormTotals(data, base);
+      setFormsCache((prev) => ({ ...prev, [childItemId]: computed }));
+      return computed;
+    } catch {
+      return null;
+    }
+  }
+
+  useEffect(() => {
+    if (!fetchInstallForms) return;
+    const ids = [...new Set(rows.map((r) => r.childItemId).filter(Boolean))];
+    ids.forEach((id) => {
+      const it = findCatalogItem(id);
+      if (it?.installFormsEnabled === true && !formsCache[id]) {
+        loadFormsFor(id);
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rows.map((r) => r.childItemId).join('|'), fetchInstallForms]);
+
+  // Rellena forma predeterminada si el hijo tiene formas y la fila aún no eligió una.
+  useEffect(() => {
+    if (!Object.keys(formsCache).length) return;
+    let changed = false;
+    const next = rows.map((r) => {
+      if (!r.childItemId || r.childInstallFormId) return r;
+      const entry = formsCache[r.childItemId];
+      if (!entry?.installFormsEnabled || !entry.defaultFormId) return r;
+      changed = true;
+      return { ...r, childInstallFormId: entry.defaultFormId };
+    });
+    if (changed) onChange(next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [formsCache]);
+
   function openNestedConfigFor(childItemId) {
     const it = findCatalogItem(childItemId);
     if (!it?.isKit) return;
@@ -79,9 +169,14 @@ export function CatalogItemDependenciesEditor({
     });
   }
 
-  function onPickChild(idx, id) {
-    updateRow(idx, { childItemId: id });
+  async function onPickChild(idx, id) {
     const it = findCatalogItem(id);
+    let childInstallFormId = '';
+    if (it?.installFormsEnabled && fetchInstallForms) {
+      const forms = await loadFormsFor(id);
+      childInstallFormId = forms?.defaultFormId || '';
+    }
+    updateRow(idx, { childItemId: id, childInstallFormId });
     if (it?.isKit) {
       setNestedConfig({
         id: it.id,
@@ -100,12 +195,27 @@ export function CatalogItemDependenciesEditor({
         const it = (catalogItems || []).find((x) => x.id === r.childItemId);
         const isKit = it?.isKit === true;
         const qty = parseFloat(String(r.qty).replace(',', '.')) || 0;
-        const unitPrice = itemPrice(catalogItems, r.childItemId);
+        const base = itemPrice(catalogItems, r.childItemId);
+        const formsEntry = formsCache[r.childItemId];
+        const hasForms = formsEntry?.installFormsEnabled === true;
+        const formTotal = hasForms
+          ? formTotalFromCache(formsCache, r.childItemId, r.childInstallFormId)
+          : null;
+        const unitPrice = formTotal != null ? formTotal : base;
         return {
           qty,
           unitPrice,
-          unitPriceMin: isKit && it?.unitPriceMin != null ? Number(it.unitPriceMin) : null,
-          unitPriceMax: isKit && it?.unitPrice != null ? Number(it.unitPrice) : null,
+          unitPriceMin: hasForms
+            ? formsEntry.minTotal
+            : isKit && it?.unitPriceMin != null
+              ? Number(it.unitPriceMin)
+              : null,
+          unitPriceMax: hasForms
+            ? formsEntry.maxTotal
+            : isKit && it?.unitPrice != null
+              ? Number(it.unitPrice)
+              : null,
+          installFormsEnabled: hasForms,
           role: r.role || 'OPTION',
           optionGroupKey: r.optionGroupKey || null,
           isDefault: r.isDefault === true,
@@ -115,7 +225,7 @@ export function CatalogItemDependenciesEditor({
       });
     // Recursión superficial vía unitPriceMin/Max de hijos KIT ya calculados en catálogo
     return computeKitPriceRangeRecursive(deps, builder ? 'BUILDER' : 'LEGACY', { maxDepth: 1 });
-  }, [rows, catalogItems, kitMode, builder]);
+  }, [rows, catalogItems, kitMode, builder, formsCache]);
 
   function updateRow(idx, patch) {
     const next = rows.map((r, i) => (i === idx ? { ...r, ...patch } : r));
@@ -164,19 +274,31 @@ export function CatalogItemDependenciesEditor({
   }, [builder, optionGroups]);
 
   function renderRow({ r, idx }, { n, radioGroup = null } = {}) {
-    const price = itemPrice(catalogItems, r.childItemId);
+    const basePrice = itemPrice(catalogItems, r.childItemId);
     const qty = parseFloat(String(r.qty).replace(',', '.')) || 0;
-    const sub = price * qty;
     const hasRadio = radioGroup != null;
     const childIt = r.childItemId ? findCatalogItem(r.childItemId) : null;
     const childIsKit = childIt?.isKit === true;
+    const formsEntry = r.childItemId ? formsCache[r.childItemId] : null;
+    const hasForms = formsEntry?.installFormsEnabled === true;
+    const formTotal = hasForms
+      ? formTotalFromCache(formsCache, r.childItemId, r.childInstallFormId)
+      : null;
+    const price = formTotal != null ? formTotal : basePrice;
+    const sub = price * qty;
+    const selectedForm =
+      hasForms &&
+      (formsEntry.forms.find((f) => f.id === r.childInstallFormId) ||
+        formsEntry.forms.find((f) => f.id === formsEntry.defaultFormId) ||
+        formsEntry.forms[0]);
     return (
       <li
         key={idx}
         className={
           'catalog-deps-editor__row' +
           (hasRadio ? ' catalog-deps-editor__row--with-default' : '') +
-          (childIsKit ? ' catalog-deps-editor__row--nested-kit' : '')
+          (childIsKit ? ' catalog-deps-editor__row--nested-kit' : '') +
+          (hasForms ? ' catalog-deps-editor__row--with-form' : '')
         }
       >
         <span className="catalog-deps-editor__num mono" title={`#${n}`}>
@@ -231,6 +353,31 @@ export function CatalogItemDependenciesEditor({
               </button>
             </div>
           )}
+          {hasForms && (
+            <div className="catalog-deps-editor__form-pick" style={{ marginTop: 6 }}>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span className="muted mono" style={{ fontSize: 10 }}>
+                  Forma de instalación
+                  {selectedForm ? ` · ${selectedForm.depCount} dep.` : ''}
+                </span>
+                <select
+                  className="form-input mono"
+                  style={{ fontSize: 11 }}
+                  disabled={disabled}
+                  value={r.childInstallFormId || formsEntry.defaultFormId || ''}
+                  onChange={(e) => updateRow(idx, { childInstallFormId: e.target.value })}
+                  onFocus={() => loadFormsFor(r.childItemId)}
+                >
+                  {formsEntry.forms.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.code}
+                      {f.isDefault ? ' (predet.)' : ''} — {formatUsd(f.total)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          )}
         </div>
         <label className="catalog-deps-editor__cell catalog-deps-editor__cell--qty">
           <span className="catalog-deps-editor__cell-lbl muted">Cant.</span>
@@ -245,7 +392,10 @@ export function CatalogItemDependenciesEditor({
             onChange={(e) => updateRow(idx, { qty: e.target.value })}
           />
         </label>
-        <div className="catalog-deps-editor__cell catalog-deps-editor__cell--price mono" title="Precio unitario">
+        <div
+          className="catalog-deps-editor__cell catalog-deps-editor__cell--price mono"
+          title={hasForms ? 'Precio forma (ítem + dependencias)' : 'Precio unitario'}
+        >
           <span className="catalog-deps-editor__cell-lbl muted">P. unit.</span>
           <span className="catalog-deps-editor__cell-val">
             {r.childItemId

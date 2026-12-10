@@ -25,6 +25,12 @@ const {
   updateProjectBundle,
   recalcBundleHeaderTotals,
 } = require('../lib/projectItemBundles');
+const {
+  createInstallBundle,
+  fetchInstallBundleEditPayload,
+  updateInstallBundleInPlace,
+  scaleInstallBundleQty,
+} = require('../lib/projectInstallBundles');
 const { resolveUnitPrice, getProjectQuotationMarket } = require('../lib/pricingMarket');
 const { totalsFromRows } = require('../lib/budgetTotals');
 const {
@@ -92,7 +98,12 @@ const ITEMS_SELECT = `
     TRIM(CONCAT(ue.nombres, ' ', ue.apellidos)) AS updated_by_name,
     b.display_name AS bundle_display_name, b.instance_label AS bundle_instance_label,
     b.discount_pct AS bundle_discount_pct,
-    b.telemetry_enabled AS bundle_telemetry_enabled
+    b.telemetry_enabled AS bundle_telemetry_enabled,
+    b.bundle_kind AS bundle_kind,
+    b.install_form_id AS bundle_install_form_id,
+    b.install_form_code AS bundle_install_form_code,
+    b.install_form_label AS bundle_install_form_label,
+    pi.qty_per_main
   FROM project_items pi
   LEFT JOIN catalog_categories cc ON cc.id = pi.category_id
   LEFT JOIN users u ON u.id = pi.created_by
@@ -134,9 +145,14 @@ function mapItem(row) {
     bundleInstanceLabel: row.bundle_instance_label ?? null,
     bundleDiscountPct: row.bundle_discount_pct != null ? Number(row.bundle_discount_pct) : 0,
     bundleTelemetryEnabled: row.bundle_telemetry_enabled === true,
+    bundleKind: row.bundle_kind || (row.bundle_id ? 'KIT' : null),
+    bundleInstallFormId: row.bundle_install_form_id ?? null,
+    bundleInstallFormCode: row.bundle_install_form_code ?? null,
+    bundleInstallFormLabel: row.bundle_install_form_label ?? null,
     componentGroupKey: row.component_group_key ?? null,
     componentGroupLabel: row.component_group_label ?? null,
     componentGroupSort: row.component_group_sort != null ? Number(row.component_group_sort) : 0,
+    qtyPerMain: row.qty_per_main != null ? Number(row.qty_per_main) : null,
     priceStatus: String(row.price_status || 'APPROVED').toUpperCase(),
     pricePending: String(row.price_status || '').toUpperCase() === 'PENDING',
     approvedUnitPrice: row.approved_unit_price != null ? Number(row.approved_unit_price) : null,
@@ -1186,6 +1202,189 @@ router.get(
   }
 );
 
+// ─── POST /api/projects/:id/install-bundles — conjunto forma de instalación
+router.post(
+  '/:id/install-bundles',
+  requireRole('ADMIN', 'SEMIADMIN', 'COMERCIAL', 'SUPERUSER'),
+  [
+    body('catalogItemId').isUUID(),
+    body('formId').isUUID(),
+    body('qty').optional().isFloat({ min: 0.001 }),
+    body('unitPrice').optional().isFloat({ min: 0 }),
+    body('lineQtyOverrides').optional().isObject(),
+  ],
+  async (req, res) => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: errors.array()[0].msg },
+      });
+    }
+    const ip = getClientIp(req);
+    let client;
+    try {
+      const project = await loadProject(req, res, req.params.id);
+      if (!project) return;
+      if (!canWriteProject(req.user, project, await loadShareContext(req.user, project))) {
+        return res.status(403).json({
+          success: false,
+          error: { code: 'FORBIDDEN', message: 'Acceso denegado' },
+        });
+      }
+      if (project.deleted_at) {
+        return res
+          .status(400)
+          .json({ success: false, error: { code: 'PROJECT_ARCHIVED', message: 'Proyecto archivado' } });
+      }
+
+      await snapshotBudget(req.params.id, req.user, 'BUDGET_INSTALL_BUNDLE_ADD');
+      client = await pool.connect();
+      const { rows: cntRows } = await client.query(
+        `SELECT COUNT(*)::int AS n FROM project_items WHERE project_id = $1 AND is_bundle_component IS NOT TRUE`,
+        [req.params.id]
+      );
+      const wasEmpty = cntRows[0].n === 0;
+      await client.query('BEGIN');
+      const result = await createInstallBundle(client, {
+        projectId: req.params.id,
+        userId: req.user.id,
+        catalogItemId: req.body.catalogItemId,
+        formId: req.body.formId,
+        qty: req.body.qty,
+        mainUnitPrice: req.body.unitPrice,
+        lineQtyOverrides: req.body.lineQtyOverrides || null,
+        ip,
+        actorRole: req.user.role,
+      });
+      if (result.errorCode) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({
+          success: false,
+          error: { code: result.errorCode, message: result.message || 'Error al crear conjunto' },
+        });
+      }
+      if (wasEmpty) {
+        await client.query(
+          `UPDATE projects SET status = 'EN_SEGUIMIENTO', updated_at = NOW() WHERE id = $1 AND status = 'BORRADOR'`,
+          [req.params.id]
+        );
+      } else {
+        await touchProjectUpdated(req.params.id, client);
+      }
+      await client.query('COMMIT');
+      await snapshotBudget(req.params.id, req.user, 'BUDGET_INSTALL_BUNDLE_ADD');
+
+      const { rows: all } = await pool.query(
+        `${ITEMS_SELECT} WHERE pi.project_id = $1 ORDER BY pi.sort_order ASC, pi.created_at ASC`,
+        [req.params.id]
+      );
+      const { rows: st } = await pool.query(`SELECT status FROM projects WHERE id = $1`, [req.params.id]);
+      const userFlags = await loadUserFlags(req.user.id);
+      const mapped = all.map(mapItem);
+      return res.status(201).json({
+        success: true,
+        data: sanitizeBudgetItemsResponse(
+          userFlags,
+          itemsResponse(mapped, {
+            bundleId: result.bundleId,
+            displayName: result.displayName,
+            unitPrice: canSeeItemPrices(userFlags) ? result.unitPrice : null,
+            installFormCode: result.installFormCode,
+            totals: totalsFromRows(all),
+            projectStatus: st[0]?.status,
+          })
+        ),
+      });
+    } catch (err) {
+      if (client) await client.query('ROLLBACK').catch(() => {});
+      console.error('[PROJECT_ITEMS] install-bundle create:', err);
+      return res.status(500).json({ success: false, error: { code: 'SERVER_ERROR', message: 'Error interno' } });
+    } finally {
+      if (client) client.release();
+    }
+  }
+);
+
+// ─── PUT /api/projects/:id/install-bundles/:bundleId ───────────
+router.put(
+  '/:id/install-bundles/:bundleId',
+  requireRole('ADMIN', 'SEMIADMIN', 'COMERCIAL', 'SUPERUSER'),
+  [
+    body('formId').optional().isUUID(),
+    body('qty').optional().isFloat({ min: 0.001 }),
+    body('lineQtyOverrides').optional().isObject(),
+  ],
+  async (req, res) => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: errors.array()[0].msg },
+      });
+    }
+    const ip = getClientIp(req);
+    let client;
+    try {
+      const project = await loadProject(req, res, req.params.id);
+      if (!project) return;
+      if (!canWriteProject(req.user, project, await loadShareContext(req.user, project))) {
+        return res.status(403).json({
+          success: false,
+          error: { code: 'FORBIDDEN', message: 'Acceso denegado' },
+        });
+      }
+      await snapshotBudget(req.params.id, req.user, 'BUDGET_INSTALL_BUNDLE_UPDATE');
+      client = await pool.connect();
+      await client.query('BEGIN');
+      const result = await updateInstallBundleInPlace(client, {
+        projectId: req.params.id,
+        userId: req.user.id,
+        bundleId: req.params.bundleId,
+        formId: req.body.formId,
+        qty: req.body.qty,
+        lineQtyOverrides: req.body.lineQtyOverrides || null,
+        ip,
+        actorRole: req.user.role,
+      });
+      if (result.errorCode) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({
+          success: false,
+          error: { code: result.errorCode, message: result.message || 'Error al actualizar' },
+        });
+      }
+      await touchProjectUpdated(req.params.id, client);
+      await client.query('COMMIT');
+      await snapshotBudget(req.params.id, req.user, 'BUDGET_INSTALL_BUNDLE_UPDATE');
+
+      const { rows: all } = await pool.query(
+        `${ITEMS_SELECT} WHERE pi.project_id = $1 ORDER BY pi.sort_order ASC, pi.created_at ASC`,
+        [req.params.id]
+      );
+      const userFlags = await loadUserFlags(req.user.id);
+      return res.json({
+        success: true,
+        data: sanitizeBudgetItemsResponse(
+          userFlags,
+          itemsResponse(all.map(mapItem), {
+            bundleId: result.bundleId,
+            displayName: result.displayName,
+            unitPrice: canSeeItemPrices(userFlags) ? result.unitPrice : null,
+            totals: totalsFromRows(all),
+          })
+        ),
+      });
+    } catch (err) {
+      if (client) await client.query('ROLLBACK').catch(() => {});
+      console.error('[PROJECT_ITEMS] install-bundle update:', err);
+      return res.status(500).json({ success: false, error: { code: 'SERVER_ERROR', message: 'Error interno' } });
+    } finally {
+      if (client) client.release();
+    }
+  }
+);
+
 // ─── POST /api/projects/:id/bundles — instancia de conjunto KIT
 router.post(
   '/:id/bundles',
@@ -1309,7 +1508,17 @@ router.get(
     try {
       const project = await loadProject(req, res, req.params.id);
       if (!project) return;
-      const payload = await fetchBundleEditPayload(req.params.id, req.params.bundleId);
+      const { rows: kindRows } = await pool.query(
+        `SELECT bundle_kind FROM project_item_bundles WHERE id = $1 AND project_id = $2`,
+        [req.params.bundleId, req.params.id]
+      );
+      if (!kindRows[0]) {
+        return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Conjunto no encontrado' } });
+      }
+      const payload =
+        kindRows[0].bundle_kind === 'INSTALL'
+          ? await fetchInstallBundleEditPayload(req.params.id, req.params.bundleId)
+          : await fetchBundleEditPayload(req.params.id, req.params.bundleId);
       if (!payload) {
         return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Conjunto no encontrado' } });
       }
@@ -1562,11 +1771,34 @@ router.put(
       }
 
       if (cur[0].is_bundle_header && cur[0].bundle_id && unitPrice == null) {
-        await pool.query(
-          `UPDATE project_item_bundles SET qty = $1, updated_at = NOW()
-           WHERE id = $2 AND project_id = $3`,
-          [nextQty, cur[0].bundle_id, req.params.id]
+        const { rows: bk } = await pool.query(
+          `SELECT bundle_kind FROM project_item_bundles WHERE id = $1 AND project_id = $2`,
+          [cur[0].bundle_id, req.params.id]
         );
+        if (bk[0]?.bundle_kind === 'INSTALL') {
+          const clientScale = await pool.connect();
+          try {
+            await clientScale.query('BEGIN');
+            await scaleInstallBundleQty(clientScale, {
+              projectId: req.params.id,
+              bundleId: cur[0].bundle_id,
+              nextQty,
+              userId: req.user.id,
+            });
+            await clientScale.query('COMMIT');
+          } catch (scaleErr) {
+            await clientScale.query('ROLLBACK').catch(() => {});
+            throw scaleErr;
+          } finally {
+            clientScale.release();
+          }
+        } else {
+          await pool.query(
+            `UPDATE project_item_bundles SET qty = $1, updated_at = NOW()
+             WHERE id = $2 AND project_id = $3`,
+            [nextQty, cur[0].bundle_id, req.params.id]
+          );
+        }
       }
 
       const { rows: upRows } = await pool.query(`${ITEMS_SELECT} WHERE pi.id = $1`, [req.params.itemId]);
@@ -1720,9 +1952,7 @@ router.delete('/:id/items/:itemId', requireRole('ADMIN', 'SEMIADMIN', 'COMERCIAL
   try {
     const project = await loadProject(req, res, req.params.id);
     if (!project) return;
-    if (!canWriteProject(req.user, project, await loadShareContext(req.user, project))) {
-      return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Acceso denegado' } });
-    }
+    const shareCtx = await loadShareContext(req.user, project);
     if (project.deleted_at) {
       return res.status(400).json({ success: false, error: { code: 'PROJECT_ARCHIVED', message: 'Proyecto archivado' } });
     }
@@ -1739,8 +1969,10 @@ router.delete('/:id/items/:itemId', requireRole('ADMIN', 'SEMIADMIN', 'COMERCIAL
 
     const prevSnap = mapItem(cur[0]);
 
+    // Kits/zonas: mismo permiso que agregar/editar conjunto (ADMIN lee → puede quitar).
+    // Líneas sueltas: requieren escritura del proyecto.
     if (cur[0].bundle_id) {
-      if (!canEditProjectKits(req.user, project, await loadShareContext(req.user, project))) {
+      if (!canEditProjectKits(req.user, project, shareCtx)) {
         return res.status(403).json({
           success: false,
           error: { code: 'FORBIDDEN', message: 'Solo el dueño o un administrador pueden quitar kits' },
@@ -1751,6 +1983,9 @@ router.delete('/:id/items/:itemId', requireRole('ADMIN', 'SEMIADMIN', 'COMERCIAL
         req.params.id,
       ]);
     } else {
+      if (!canWriteProject(req.user, project, shareCtx)) {
+        return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Acceso denegado' } });
+      }
       await pool.query(`DELETE FROM project_items WHERE id = $1`, [req.params.itemId]);
     }
 

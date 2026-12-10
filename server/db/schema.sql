@@ -315,6 +315,7 @@ CREATE TABLE projects (
   tc              NUMERIC(8,4) DEFAULT 3.75,
   quotation_market pricing_market NOT NULL DEFAULT 'NACIONAL',
   finance_params  JSONB NOT NULL DEFAULT '{}',
+  telemetry_enabled BOOLEAN NOT NULL DEFAULT false,
   deleted_at      TIMESTAMPTZ,
   created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -383,6 +384,7 @@ CREATE TABLE catalog_items (
   intl_price_adjust_pct NUMERIC(8,2),
   kit_config_mode VARCHAR(16) NOT NULL DEFAULT 'LEGACY'
                     CHECK (kit_config_mode IN ('LEGACY', 'BUILDER')),
+  install_forms_enabled BOOLEAN NOT NULL DEFAULT false,
   active        BOOLEAN NOT NULL DEFAULT true,
   released      BOOLEAN NOT NULL DEFAULT true,
   telemetry_eligible BOOLEAN NOT NULL DEFAULT false,
@@ -398,6 +400,21 @@ CREATE INDEX idx_catalog_items_active ON catalog_items(active);
 CREATE INDEX idx_catalog_items_released ON catalog_items(released);
 CREATE UNIQUE INDEX idx_catalog_items_category_codigo ON catalog_items(category_id, codigo);
 
+CREATE TABLE catalog_install_forms (
+  id              UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  parent_item_id  UUID NOT NULL REFERENCES catalog_items(id) ON DELETE CASCADE,
+  code            VARCHAR(64) NOT NULL,
+  label           VARCHAR(300) NOT NULL,
+  sort_order      INTEGER NOT NULL DEFAULT 0,
+  is_default      BOOLEAN NOT NULL DEFAULT false,
+  active          BOOLEAN NOT NULL DEFAULT true,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT catalog_install_forms_code_unique UNIQUE (parent_item_id, code)
+);
+
+CREATE INDEX idx_catalog_install_forms_parent ON catalog_install_forms(parent_item_id);
+
 CREATE TABLE catalog_item_dependencies (
   id              UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   parent_item_id  UUID NOT NULL REFERENCES catalog_items(id) ON DELETE CASCADE,
@@ -410,14 +427,26 @@ CREATE TABLE catalog_item_dependencies (
   option_group_label VARCHAR(300),
   option_group_sort INT NOT NULL DEFAULT 0,
   is_default      BOOLEAN NOT NULL DEFAULT false,
+  install_form_id UUID REFERENCES catalog_install_forms(id) ON DELETE CASCADE,
+  -- Forma del hijo cuando el hijo tiene install_forms_enabled (deps de un PF/KIT).
+  child_install_form_id UUID REFERENCES catalog_install_forms(id) ON DELETE SET NULL,
   created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  CONSTRAINT catalog_item_deps_no_self CHECK (parent_item_id <> child_item_id),
-  CONSTRAINT catalog_item_deps_unique UNIQUE (parent_item_id, child_item_id)
+  CONSTRAINT catalog_item_deps_no_self CHECK (parent_item_id <> child_item_id)
 );
+
+CREATE UNIQUE INDEX catalog_item_deps_unique_no_form
+  ON catalog_item_dependencies (parent_item_id, child_item_id)
+  WHERE install_form_id IS NULL;
+
+CREATE UNIQUE INDEX catalog_item_deps_unique_with_form
+  ON catalog_item_dependencies (parent_item_id, child_item_id, install_form_id)
+  WHERE install_form_id IS NOT NULL;
 
 CREATE INDEX idx_catalog_item_deps_parent ON catalog_item_dependencies(parent_item_id);
 CREATE INDEX idx_catalog_item_deps_child ON catalog_item_dependencies(child_item_id);
 CREATE INDEX idx_catalog_item_deps_group ON catalog_item_dependencies(parent_item_id, option_group_key);
+CREATE INDEX idx_catalog_item_deps_form ON catalog_item_dependencies(install_form_id);
+CREATE INDEX idx_catalog_item_deps_child_form ON catalog_item_dependencies(child_install_form_id);
 
 -- Historial REGULARIZAR LEGACY → BUILDER (revertible por SUPERUSER)
 CREATE TABLE catalog_kit_regularize_log (
@@ -557,6 +586,7 @@ CREATE TABLE project_items (
   component_group_key VARCHAR(64),
   component_group_label VARCHAR(300),
   component_group_sort INT NOT NULL DEFAULT 0,
+  qty_per_main    NUMERIC(10,3),
   created_by      UUID REFERENCES users(id) ON DELETE SET NULL,
   created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_by      UUID REFERENCES users(id) ON DELETE SET NULL,
@@ -602,6 +632,11 @@ CREATE TABLE project_item_bundles (
   qty             NUMERIC(10,3) NOT NULL DEFAULT 1,
   sort_order      INTEGER NOT NULL DEFAULT 0,
   telemetry_enabled BOOLEAN NOT NULL DEFAULT false,
+  bundle_kind     VARCHAR(16) NOT NULL DEFAULT 'KIT'
+                    CHECK (bundle_kind IN ('KIT', 'INSTALL')),
+  install_form_id UUID REFERENCES catalog_install_forms(id) ON DELETE SET NULL,
+  install_form_code VARCHAR(64),
+  install_form_label VARCHAR(300),
   created_by      UUID REFERENCES users(id) ON DELETE SET NULL,
   created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -792,3 +827,43 @@ CREATE TRIGGER trg_odoo_sync_state_updated_at
 CREATE TRIGGER trg_catalog_intl_price_groups_updated_at
   BEFORE UPDATE ON catalog_intl_price_groups
   FOR EACH ROW EXECUTE FUNCTION update_updated_at();
+
+-- ─── TELEMETRY TEMPLATE (plantilla global de zona) ─────────────
+
+CREATE TABLE telemetry_template (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  active BOOLEAN NOT NULL DEFAULT true,
+  updated_by UUID REFERENCES users(id) ON DELETE SET NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE UNIQUE INDEX uq_telemetry_template_singleton
+  ON telemetry_template ((active))
+  WHERE active IS TRUE;
+
+CREATE TABLE telemetry_template_lines (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  template_id UUID NOT NULL REFERENCES telemetry_template(id) ON DELETE CASCADE,
+  catalog_item_id UUID NOT NULL REFERENCES catalog_items(id) ON DELETE RESTRICT,
+  line_role VARCHAR(16) NOT NULL DEFAULT 'FIXED'
+                    CHECK (line_role IN ('FIXED', 'OPTION')),
+  qty_mode VARCHAR(16) NOT NULL DEFAULT 'ONE'
+                    CHECK (qty_mode IN ('ONE', 'EQUIV', 'ZONE')),
+  option_group_key VARCHAR(64),
+  option_group_label VARCHAR(300),
+  option_group_sort INT NOT NULL DEFAULT 0,
+  is_default BOOLEAN NOT NULL DEFAULT false,
+  -- Si false, el grupo puede quedar sin selección en el presupuesto.
+  option_group_has_default BOOLEAN NOT NULL DEFAULT true,
+  sort_order INT NOT NULL DEFAULT 0,
+  active BOOLEAN NOT NULL DEFAULT true,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT telemetry_template_lines_unique UNIQUE (template_id, catalog_item_id)
+);
+
+CREATE INDEX idx_telemetry_template_lines_template
+  ON telemetry_template_lines(template_id, sort_order);
+
+CREATE INDEX idx_telemetry_template_lines_group
+  ON telemetry_template_lines(template_id, option_group_key);
