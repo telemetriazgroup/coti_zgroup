@@ -5029,6 +5029,25 @@ select.form-input {
   padding-top: 8px;
   padding-bottom: 6px;
 }
+.kit-modal-group-hdr--chapter td {
+  color: var(--cyan);
+  font-size: 12px;
+  border-top: 1px solid var(--border-dim);
+}
+.kit-modal-group-hdr--fixed-sep td {
+  padding-top: 22px;
+  border-top: 2px solid var(--border-dim);
+}
+.kit-modal-group-hdr--sub td {
+  font-weight: 500;
+  opacity: 0.95;
+  background: rgba(255, 255, 255, 0.03) !important;
+}
+.kit-modal-group-hdr--options td {
+  color: var(--violet);
+  font-size: 12px;
+  border-top: 1px solid var(--border-dim);
+}
 .kit-modal-group-hdr__row {
   display: flex;
   flex-wrap: wrap;
@@ -5041,6 +5060,34 @@ select.form-input {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+/* Ítems internos del subcapítulo: más claros / indentados */
+.kit-modal-row--nested-2 td {
+  background: rgba(255, 255, 255, 0.045) !important;
+  box-shadow: inset 4px 0 0 rgba(176, 190, 197, 0.35) !important;
+  color: var(--muted);
+}
+.kit-modal-row--nested-2 td:nth-child(2),
+.kit-modal-row--nested-2 td:nth-child(3) {
+  padding-left: 18px;
+}
+.kit-modal-row--nested-2 td.mono,
+.kit-modal-row--nested-2 .mono {
+  font-weight: 400;
+}
+/* Directo del capítulo (p.ej. TE-0134 bajo PF-0012, fuera de PF-0011) */
+.kit-modal-row--chapter-direct td {
+  background: rgba(0, 229, 255, 0.06) !important;
+  box-shadow: inset 4px 0 0 var(--cyan) !important;
+}
+.kit-modal-row--chapter-direct td.mono,
+.kit-modal-code--direct {
+  font-weight: 700;
+  color: var(--text);
+}
+.kit-modal-row--chapter-direct td:nth-child(3) {
+  font-weight: 600;
+  color: var(--text);
 }
 .kit-modal-consolidated {
   padding: 10px 12px;

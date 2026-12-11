@@ -583,7 +583,7 @@ CREATE TABLE project_items (
   bundle_id       UUID,
   is_bundle_header BOOLEAN NOT NULL DEFAULT false,
   is_bundle_component BOOLEAN NOT NULL DEFAULT false,
-  component_group_key VARCHAR(64),
+  component_group_key VARCHAR(160),
   component_group_label VARCHAR(300),
   component_group_sort NUMERIC(12, 4) NOT NULL DEFAULT 0,
   qty_per_main    NUMERIC(10,3),

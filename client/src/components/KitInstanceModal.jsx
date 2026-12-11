@@ -78,12 +78,65 @@ function groupKeyRank(key) {
   return 0;
 }
 
-/** Misma clave contigua; nested antes que Forma; luego código. */
+/**
+ * Como Editar ítem: todas las opciones del radio juntas,
+ * y debajo los anidados de la opción seleccionada.
+ */
 function sortKitModalLines(list) {
-  return [...(list || [])].sort((a, b) => {
+  const items = list || [];
+  const selectedByOpt = new Map();
+  for (const l of items) {
+    if (l.depRole === 'OPTION' && l.optionGroupKey && l.isNestedKit && l.included !== false) {
+      selectedByOpt.set(l.optionGroupKey, l.catalogItemId);
+    } else if (
+      l.depRole === 'OPTION' &&
+      l.optionGroupKey &&
+      l.included !== false &&
+      !selectedByOpt.has(l.optionGroupKey)
+    ) {
+      selectedByOpt.set(l.optionGroupKey, l.catalogItemId);
+    }
+  }
+  const cluster = (l) => {
+    const opt =
+      l.depRole === 'OPTION' && l.optionGroupKey
+        ? l.optionGroupKey
+        : l.nestedParentOptionGroupKey || null;
+    if (!opt || !selectedByOpt.has(opt)) return null;
+    const selectedId = selectedByOpt.get(opt);
+    // band 0 = radios del grupo (juntos, orden catálogo); band 1 = anidados de la elegida
+    if (l.depRole === 'OPTION' && l.optionGroupKey === opt) {
+      return {
+        opt,
+        band: 0,
+        sub: Number(l.optionGroupSort) || 0,
+        code: String(l.codigo || ''),
+      };
+    }
+    if (!l.isNestedKit && l.nestedRootParentId === selectedId) {
+      return { opt, band: 1, sub: 0, code: '' };
+    }
+    if (l.nestedParentOptionGroupKey === opt) {
+      return { opt, band: 1, sub: 1, code: '' };
+    }
+    return { opt, band: 2, sub: 0, code: '' };
+  };
+  return [...items].sort((a, b) => {
     const ga = toGroupSort(a.componentGroupSort);
     const gb = toGroupSort(b.componentGroupSort);
-    if (ga !== gb) return ga - gb;
+    if (Math.floor(ga) !== Math.floor(gb)) return Math.floor(ga) - Math.floor(gb);
+    const ca = cluster(a);
+    const cb = cluster(b);
+    if (ca && cb && ca.opt === cb.opt) {
+      if (ca.band !== cb.band) return ca.band - cb.band;
+      if (ca.sub !== cb.sub) return ca.sub - cb.sub;
+      if (ca.band === 0 && ca.code !== cb.code) {
+        return ca.code.localeCompare(cb.code, 'es', { numeric: true });
+      }
+      if (ga !== gb) return ga - gb;
+    } else if (ga !== gb) {
+      return ga - gb;
+    }
     const ra = groupKeyRank(a.componentGroupKey);
     const rb = groupKeyRank(b.componentGroupKey);
     if (ra !== rb) return ra - rb;
@@ -104,6 +157,105 @@ function roundGroupSort(n) {
   return Math.round(Number(n) * 10000) / 10000;
 }
 
+function parseNestedGroupKey(key) {
+  const k = String(key || '');
+  if (!k.startsWith('nested:')) return null;
+  const rest = k.slice('nested:'.length);
+  if (rest.includes('/')) {
+    const [rootId, nestId] = rest.split('/');
+    return { rootId, nestId };
+  }
+  return { rootId: rest, nestId: rest };
+}
+
+/**
+ * Embebe el hijo en el padre: jerarquía tipo índice.
+ * Capítulos = PF opción (PF-0012); subcapítulos = PF internos (PF-0011); ítems locked.
+ * Un solo sort por bloque (evita encabezados Anidado duplicados).
+ */
+function embedChildLinesForParentDisplay(childLines, outerLine, parentCodigo, parentDesc, groupSort) {
+  const outerId = outerLine.catalogItemId;
+  const selectedInnerPfs = (childLines || []).filter(
+    (c) =>
+      c &&
+      c.isNestedKit === true &&
+      c.included !== false &&
+      (c.nestedBlockStub === true || c.nestedConfigured === true)
+  );
+  const sortByKey = new Map();
+  let nextSort = roundGroupSort((Number(groupSort) || 0) + 0.01);
+  const sortFor = (key) => {
+    if (!sortByKey.has(key)) {
+      sortByKey.set(key, nextSort);
+      nextSort = roundGroupSort(nextSort + 0.01);
+    }
+    return sortByKey.get(key);
+  };
+
+  const out = [];
+  for (const cl of childLines || []) {
+    if (!cl || cl.included === false) continue;
+    if (cl.isNestedKit) continue;
+
+    const gKey = String(cl.componentGroupKey || '');
+    let nestId = null;
+    let nestCodigo = parentCodigo;
+    let nestDesc = parentDesc;
+
+    if (gKey.startsWith('nested:')) {
+      const parsed = parseNestedGroupKey(gKey);
+      nestId = cl.nestedParentId || parsed?.nestId || gKey.slice('nested:'.length);
+      nestCodigo = cl.nestedParentCodigo || nestCodigo;
+      nestDesc = cl.nestedParentDescripcion || nestDesc;
+    } else if (cl.nestedParentId) {
+      nestId = cl.nestedParentId;
+      nestCodigo = cl.nestedParentCodigo || nestCodigo;
+      nestDesc = cl.nestedParentDescripcion || nestDesc;
+    } else if (cl.depRole === 'OPTION' && cl.optionGroupKey) {
+      const inner = selectedInnerPfs.find((p) => p.optionGroupKey !== cl.optionGroupKey);
+      nestId = inner?.catalogItemId || outerId;
+      nestCodigo = inner?.codigo || parentCodigo;
+      nestDesc = inner?.descripcion || parentDesc;
+    } else {
+      nestId = outerId;
+      nestCodigo = parentCodigo;
+      nestDesc = parentDesc;
+    }
+
+    const isDeeper = nestId && nestId !== outerId;
+    // nested:PF-0012/PF-0011 → capítulo PF-0012, subcapítulo PF-0011
+    const nestKey = isDeeper ? `nested:${outerId}/${nestId}` : `nested:${outerId}`;
+    const nestLabel = isDeeper
+      ? `Anidado — ${parentCodigo || 'PF'} › ${nestCodigo || 'PF'}${
+          nestDesc ? ` — ${nestDesc}` : ''
+        }`
+      : nestedGroupLabel(nestCodigo, nestDesc);
+
+    out.push({
+      ...cl,
+      depRole: 'FIXED',
+      optionGroupKey: null,
+      optionGroupLabel: null,
+      isNestedKit: false,
+      nestedConfigured: true,
+      nestedBlockStub: false,
+      nestedDefault: cl.nestedDefault === true || cl.fromDefault === true,
+      nestedRootParentId: outerId,
+      nestedRootParentCodigo: parentCodigo || null,
+      nestedRootParentDescripcion: parentDesc || null,
+      nestedParentOptionGroupKey: outerLine.optionGroupKey || null,
+      nestedParentId: nestId,
+      nestedParentCodigo: nestCodigo || null,
+      nestedParentDescripcion: nestDesc || null,
+      componentGroupKey: nestKey,
+      componentGroupLabel: nestLabel,
+      componentGroupSort: sortFor(nestKey),
+      nestedDepth: isDeeper ? 2 : 1,
+    });
+  }
+  return out;
+}
+
 /** Un solo bloque «Telemetría» en el modal (mismo sort para todas las líneas TEL). */
 const TELEMETRY_GROUP_SORT = 1000;
 
@@ -120,6 +272,8 @@ export function KitInstanceModal({
   fetchKitTemplate,
   busy = false,
   hidePrices = false,
+  /** Ruta de anidación: [{ codigo, descripcion }] del más externo al padre inmediato */
+  nestPath = null,
 }) {
   const [lines, setLines] = useState([]);
   const [instanceLabel, setInstanceLabel] = useState('ZONA 1');
@@ -148,7 +302,7 @@ export function KitInstanceModal({
   const kitBase = useMemo(() => kitBaseFromTemplate(template), [template]);
   const isBuilder = String(template?.kitConfigMode || 'LEGACY').toUpperCase() === 'BUILDER';
 
-  /** Sustituye un PF anidado opaco por hojas con defaults (sin abrir modal). */
+  /** Sustituye un PF anidado opaco por la plantilla del hijo (opciones + anidados). */
   const expandOpaqueNestedLine = useCallback(
     async (parentLine, parentKey, list) => {
       if (!fetchKitTemplate || !parentLine?.catalogItemId) return list;
@@ -157,10 +311,8 @@ export function KitInstanceModal({
         expandNested: true,
         rootKitId,
       });
-      const nestedLines = (raw?.lines || []).filter(
-        (l) => l.included !== false && l.isNestedKit !== true
-      );
-      if (!nestedLines.length) return list;
+      const childLines = raw?.lines || [];
+      if (!childLines.length) return list;
       const groupKey = `nested:${parentLine.catalogItemId}`;
       const parentCodigo = parentLine.codigo || raw.codigo || '';
       const parentDesc = parentLine.descripcion || raw.descripcion || raw.kitBaseDesc || '';
@@ -175,37 +327,45 @@ export function KitInstanceModal({
             : `${l.catalogItemId}::${l.componentGroupKey || 'template'}::${l.componentGroupSort ?? 0}::${i}`;
         if (parentKey != null && key === parentKey) return false;
         if ((l.componentGroupKey || '') === groupKey) return false;
+        if (l.nestedRootParentId === parentLine.catalogItemId) return false;
         if (l.catalogItemId === parentLine.catalogItemId && l.isNestedKit) return false;
         return true;
       });
-      const expanded = nestedLines.map((l) => {
-        const enriched = enrichLineFromCatalog(l, catalogItems);
-        return {
-          catalogItemId: enriched.catalogItemId,
-          codigo: enriched.codigo || '',
-          descripcion: enriched.descripcion || '',
-          unidad: enriched.unidad || 'UND',
-          tipo: enriched.tipo || 'ACTIVO',
-          unitPrice: Number(enriched.unitPrice) || 0,
-          qty: Number(enriched.qty) || 1,
-          included: true,
-          fromTemplate: true,
-          fromDefault: true,
-          nestedDefault: true,
-          depRole: parentLine.depRole || 'OPTION',
-          optionGroupKey: parentLine.optionGroupKey || null,
-          optionGroupLabel: parentLine.optionGroupLabel || null,
-          isNestedKit: false,
-          nestedConfigured: true,
-          nestedParentId: parentLine.catalogItemId,
-          nestedParentCodigo: parentCodigo || null,
-          nestedParentDescripcion: parentDesc || null,
-          componentGroupKey: groupKey,
-          componentGroupLabel: groupLabel,
-          componentGroupSort: groupSort,
-        };
-      });
-      return sortKitModalLines([...without, ...expanded]);
+      const isOptionNested = parentLine.depRole === 'OPTION' && parentLine.optionGroupKey;
+      const stub = isOptionNested
+        ? {
+            catalogItemId: parentLine.catalogItemId,
+            codigo: parentCodigo,
+            descripcion: parentDesc,
+            unidad: parentLine.unidad || 'UND',
+            tipo: parentLine.tipo || 'ACTIVO',
+            unitPrice: 0,
+            qty: Number(parentLine.qty) || 1,
+            included: true,
+            fromTemplate: true,
+            depRole: 'OPTION',
+            optionGroupKey: parentLine.optionGroupKey,
+            optionGroupLabel: parentLine.optionGroupLabel || null,
+            optionGroupSort: Number(parentLine.optionGroupSort) || 0,
+            isDefault: parentLine.isDefault === true,
+            isNestedKit: true,
+            nestedConfigured: true,
+            nestedBlockStub: true,
+            nestedDefault: true,
+            componentGroupKey: parentLine.componentGroupKey || `opt:${parentLine.optionGroupKey}`,
+            componentGroupLabel: parentLine.optionGroupLabel || parentLine.componentGroupLabel || null,
+            componentGroupSort: groupSort,
+          }
+        : null;
+      const enrichedChildren = childLines.map((l) => enrichLineFromCatalog(l, catalogItems));
+      const expanded = embedChildLinesForParentDisplay(
+        enrichedChildren,
+        { ...parentLine, catalogItemId: parentLine.catalogItemId },
+        parentCodigo,
+        parentDesc,
+        groupSort
+      );
+      return sortKitModalLines([...without, ...(stub ? [stub] : []), ...expanded]);
     },
     [fetchKitTemplate, template?.rootKitId, template?.catalogItemId, catalogItems]
   );
@@ -228,6 +388,12 @@ export function KitInstanceModal({
             enriched.nestedParentCodigo = code || enriched.nestedParentCodigo || null;
             enriched.nestedParentDescripcion = desc || enriched.nestedParentDescripcion || null;
             enriched.componentGroupLabel = nestedGroupLabel(code, desc);
+          }
+          // Hojas anidadas nunca son radios de opción del padre BUILDER
+          if (!enriched.isNestedKit) {
+            enriched.depRole = 'FIXED';
+            enriched.optionGroupKey = null;
+            enriched.optionGroupLabel = null;
           }
         }
         return enriched;
@@ -406,7 +572,13 @@ export function KitInstanceModal({
   }, [open, template, kitBase, instanceLabel]);
 
   const total = useMemo(() => {
-    const included = lines.filter((l) => l.included !== false);
+    const included = lines.filter(
+      (l) =>
+        l.included !== false &&
+        !l.nestedBlockStub &&
+        !(l.isNestedKit && l.nestedConfigured) &&
+        !(l.isNestedKit && l.depRole === 'OPTION')
+    );
     return Math.round(included.reduce((s, l) => s + Number(l.qty) * Number(l.unitPrice), 0) * 100) / 100;
   }, [lines]);
   const discount = Math.min(100, Math.max(0, Number(discountPct) || 0));
@@ -416,6 +588,7 @@ export function KitInstanceModal({
     const map = new Map();
     for (const l of lines) {
       if (l.included === false) continue;
+      if (l.nestedBlockStub || l.isNestedKit) continue;
       const k = l.catalogItemId;
       const q = Number(l.qty) || 0;
       if (!map.has(k)) {
@@ -535,13 +708,27 @@ export function KitInstanceModal({
         suppressNestedDefaultsAsk: true,
       };
       if (hydrateFromLines) {
-        const gKey = nestedGroupKey(parentLine.catalogItemId);
+        const pid = parentLine.catalogItemId;
         const leafIds = lines
-          .filter((l) => (l.componentGroupKey || '') === gKey && l.included !== false)
+          .filter((l) => {
+            if (l.included === false || l.isNestedKit) return false;
+            if (l.nestedParentId === pid) return true;
+            if (l.nestedRootParentId === pid) return true;
+            const g = String(l.componentGroupKey || '');
+            if (g === nestedGroupKey(pid)) return true;
+            if (g.startsWith(`nested:${pid}/`)) return true;
+            if (g.endsWith(`/${pid}`)) return true;
+            return false;
+          })
           .map((l) => l.catalogItemId);
         nestedTemplate = hydrateNestedTemplate(nestedTemplate, leafIds);
       }
-      setNestedPick({ parentKey: parentKey || null, parentLine, nestedTemplate });
+      setNestedPick({
+        parentKey: parentKey || null,
+        parentLine,
+        nestedTemplate,
+        displayRoot: parentLine.displayRoot || null,
+      });
     } catch (e) {
       setPickErr(e.message || 'No se pudo abrir el producto final anidado.');
     } finally {
@@ -550,32 +737,56 @@ export function KitInstanceModal({
   }
 
   function openNestedChange(nestedParentId) {
+    const stub = lines.find((l) => l.isNestedKit && l.catalogItemId === nestedParentId);
     const sample = lines.find(
-      (l) => l.nestedParentId === nestedParentId || (l.componentGroupKey || '') === nestedGroupKey(nestedParentId)
+      (l) =>
+        l.nestedParentId === nestedParentId ||
+        l.nestedRootParentId === nestedParentId ||
+        (l.componentGroupKey || '') === nestedGroupKey(nestedParentId) ||
+        String(l.componentGroupKey || '').includes(`/${nestedParentId}`)
     );
     const cat = (catalogItems || []).find((it) => it.id === nestedParentId);
     const fromLabel = String(sample?.componentGroupLabel || '').replace(/^Anidado — /, '');
-    // "PF-0025 — DESC" o solo "PF-0025"
     const labelParts = fromLabel.split(/\s+—\s+/);
     const codigo =
+      stub?.codigo ||
       sample?.nestedParentCodigo ||
+      (sample?.nestedRootParentId === nestedParentId ? sample?.nestedRootParentCodigo : null) ||
       cat?.codigo ||
       labelParts[0] ||
       '';
     const descripcion =
+      stub?.descripcion ||
       sample?.nestedParentDescripcion ||
+      (sample?.nestedRootParentId === nestedParentId ? sample?.nestedRootParentDescripcion : null) ||
       cat?.descripcion ||
       (labelParts.length > 1 ? labelParts.slice(1).join(' — ') : '') ||
       '';
+    // Solo el stub de radio del nivel actual es OPTION; un PF interno (subcapítulo) es FIXED aquí.
+    const isOptionStub = Boolean(stub && stub.depRole === 'OPTION' && stub.isNestedKit);
+    // Si editamos un subcapítulo, conservar el capítulo raíz (p.ej. PF-0012 › PF-0011).
+    const rootId = sample?.nestedRootParentId;
+    const displayRoot =
+      rootId && rootId !== nestedParentId
+        ? {
+            id: rootId,
+            codigo: sample.nestedRootParentCodigo || '',
+            descripcion: sample.nestedRootParentDescripcion || '',
+            optionGroupKey: sample.nestedParentOptionGroupKey || stub?.optionGroupKey || null,
+            componentGroupSort: Number(sample.componentGroupSort) || 0,
+          }
+        : null;
     const parentLine = {
       catalogItemId: nestedParentId,
       codigo,
       descripcion,
-      qty: 1,
-      depRole: sample?.depRole || 'FIXED',
-      optionGroupKey: sample?.optionGroupKey || null,
-      optionGroupLabel: sample?.optionGroupLabel || null,
-      componentGroupSort: Number(sample?.componentGroupSort) || 0,
+      qty: Number(stub?.qty) || 1,
+      depRole: isOptionStub ? 'OPTION' : 'FIXED',
+      optionGroupKey: isOptionStub ? stub.optionGroupKey : null,
+      optionGroupLabel: isOptionStub ? stub.optionGroupLabel || null : null,
+      componentGroupKey: stub?.componentGroupKey || null,
+      componentGroupSort: Number(stub?.componentGroupSort || sample?.componentGroupSort) || 0,
+      displayRoot,
     };
     openNestedConfig(parentLine, null, { hydrateFromLines: true });
   }
@@ -603,53 +814,127 @@ export function KitInstanceModal({
 
   function applyNestedSelection(payload) {
     if (!nestedPick) return;
-    const { parentKey, parentLine, nestedTemplate } = nestedPick;
+    const { parentKey, parentLine, nestedTemplate, displayRoot } = nestedPick;
     const nestedLines = (payload.lines || []).filter((l) => l.included !== false);
     if (!nestedLines.length) {
       setPickErr('Seleccione al menos un componente del producto final anidado.');
       return;
     }
-    const groupKey = nestedGroupKey(parentLine.catalogItemId);
+    const nestId = parentLine.catalogItemId;
     const parentCodigo = parentLine.codigo || nestedTemplate?.codigo || '';
     const parentDesc =
       parentLine.descripcion || nestedTemplate?.descripcion || nestedTemplate?.kitBaseDesc || '';
-    const groupLabel = nestedGroupLabel(parentCodigo, parentDesc);
-    const groupSort = Number(parentLine.componentGroupSort) || maxGroupSort(lines) + 1;
+    const groupSort =
+      Number(displayRoot?.componentGroupSort || parentLine.componentGroupSort) ||
+      maxGroupSort(lines) + 1;
     setLines((prev) => {
       const withoutParentAndOldNested = prev.filter((l, i) => {
         if (parentKey != null && lineKey(l, i) === parentKey) return false;
-        if ((l.componentGroupKey || '') === groupKey) return false;
-        if (l.catalogItemId === parentLine.catalogItemId && l.isNestedKit) return false;
+        if (l.catalogItemId === nestId && l.isNestedKit) return false;
+        // Quitar hojas del PF que se está reconfigurando (capítulo o subcapítulo)
+        if (l.nestedRootParentId === nestId) return false;
+        if (l.nestedParentId === nestId) return false;
+        const g = String(l.componentGroupKey || '');
+        if (g === nestedGroupKey(nestId)) return false;
+        if (g.startsWith(`nested:${nestId}/`)) return false;
+        if (g.endsWith(`/${nestId}`)) return false;
         return true;
       });
-      const expanded = nestedLines.map((l) => {
-        const enriched = enrichLineFromCatalog(l, catalogItems);
-        return {
-          catalogItemId: enriched.catalogItemId,
-          codigo: enriched.codigo || '',
-          descripcion: enriched.descripcion || '',
-          unidad: enriched.unidad || 'UND',
-          tipo: enriched.tipo || 'ACTIVO',
-          unitPrice: Number(enriched.unitPrice) || 0,
-          qty: Number(enriched.qty) || 1,
-          included: true,
-          fromTemplate: true,
-          fromDefault: false,
-          nestedDefault: false,
-          depRole: parentLine.depRole || 'OPTION',
-          optionGroupKey: parentLine.optionGroupKey || null,
-          optionGroupLabel: parentLine.optionGroupLabel || null,
-          isNestedKit: false,
-          nestedConfigured: true,
-          nestedParentId: parentLine.catalogItemId,
+      const isOptionNested = parentLine.depRole === 'OPTION' && parentLine.optionGroupKey;
+      const stub = isOptionNested
+        ? {
+            catalogItemId: nestId,
+            codigo: parentCodigo,
+            descripcion: parentDesc,
+            unidad: parentLine.unidad || 'UND',
+            tipo: parentLine.tipo || 'ACTIVO',
+            unitPrice: 0,
+            qty: Number(parentLine.qty) || 1,
+            included: true,
+            fromTemplate: true,
+            depRole: 'OPTION',
+            optionGroupKey: parentLine.optionGroupKey,
+            optionGroupLabel: parentLine.optionGroupLabel || null,
+            isNestedKit: true,
+            nestedConfigured: true,
+            nestedBlockStub: true,
+            nestedDefault: false,
+            componentGroupKey: parentLine.componentGroupKey || `opt:${parentLine.optionGroupKey}`,
+            componentGroupLabel: parentLine.optionGroupLabel || null,
+            componentGroupSort: groupSort,
+          }
+        : null;
+
+      // Capítulo raíz (p.ej. PF-0012) vs PF editado (puede ser el mismo o un subcapítulo)
+      const rootId = displayRoot?.id || nestId;
+      const rootCodigo = displayRoot?.codigo || parentCodigo;
+      const rootDesc = displayRoot?.descripcion || parentDesc;
+      const rootOptKey = displayRoot?.optionGroupKey || parentLine.optionGroupKey || null;
+      const outerLine = {
+        catalogItemId: rootId,
+        optionGroupKey: rootOptKey,
+      };
+      let expanded = embedChildLinesForParentDisplay(
+        nestedLines.map((l) => enrichLineFromCatalog(l, catalogItems)),
+        outerLine,
+        rootCodigo,
+        rootDesc,
+        groupSort
+      );
+      // Si editamos un subcapítulo, forzar que las hojas cuelguen de ese PF bajo el capítulo
+      if (displayRoot?.id && displayRoot.id !== nestId) {
+        const nestKey = `nested:${rootId}/${nestId}`;
+        const nestLabel = `Anidado — ${rootCodigo || 'PF'} › ${parentCodigo || 'PF'}${
+          parentDesc ? ` — ${parentDesc}` : ''
+        }`;
+        expanded = expanded.map((cl) => ({
+          ...cl,
+          nestedRootParentId: rootId,
+          nestedRootParentCodigo: rootCodigo || null,
+          nestedRootParentDescripcion: rootDesc || null,
+          nestedParentOptionGroupKey: rootOptKey,
+          nestedParentId: nestId,
           nestedParentCodigo: parentCodigo || null,
           nestedParentDescripcion: parentDesc || null,
-          componentGroupKey: groupKey,
-          componentGroupLabel: groupLabel,
-          componentGroupSort: groupSort,
-        };
+          componentGroupKey: nestKey,
+          componentGroupLabel: nestLabel,
+          componentGroupSort: roundGroupSort(groupSort + 0.01),
+          nestedDepth: 2,
+        }));
+      }
+
+      const optGroup = isOptionNested ? parentLine.optionGroupKey : null;
+      const cleaned = withoutParentAndOldNested.filter((l) => {
+        if (!optGroup) return true;
+        if (l.depRole === 'OPTION' && l.optionGroupKey === optGroup && l.isNestedKit) {
+          return l.catalogItemId === nestId;
+        }
+        if (l.nestedRootParentId && l.nestedParentOptionGroupKey === optGroup) {
+          return l.nestedRootParentId === nestId;
+        }
+        return true;
       });
-      return sortKitModalLines([...withoutParentAndOldNested, ...expanded]);
+      const siblingRows = [];
+      if (optGroup) {
+        for (const l of template?.lines || []) {
+          if (l.depRole !== 'OPTION' || l.optionGroupKey !== optGroup) continue;
+          if (l.catalogItemId === nestId) continue;
+          if (cleaned.some((x) => x.catalogItemId === l.catalogItemId && x.isNestedKit)) continue;
+          siblingRows.push({
+            ...l,
+            included: false,
+            isNestedKit: true,
+            nestedConfigured: false,
+            nestedBlockStub: false,
+          });
+        }
+      }
+      return sortKitModalLines([
+        ...cleaned,
+        ...(stub ? [stub] : []),
+        ...expanded,
+        ...siblingRows,
+      ]);
     });
     setNestedPick(null);
     setPickErr(null);
@@ -773,8 +1058,12 @@ export function KitInstanceModal({
     setPickErr(null);
     const target = lines.find((l, i) => lineKey(l, i) === key);
     if (target?.depRole === 'FIXED' && isBuilder) return;
-    if (target?.isNestedKit && target.included === false) {
-      // Al incluir un PF anidado, abrir configurador
+    // Hojas de bloque anidado: no se marcan/desmarcan a mano
+    if (String(target?.componentGroupKey || '').startsWith('nested:') && !target?.isNestedKit) {
+      return;
+    }
+    if (target?.isNestedKit && target.included === false && !(isBuilder && target.depRole === 'OPTION')) {
+      // Al incluir un PF anidado fijo, abrir configurador
       setLines((prev) =>
         prev.map((l, i) => (lineKey(l, i) === key ? { ...l, included: true } : l))
       );
@@ -782,38 +1071,156 @@ export function KitInstanceModal({
       return;
     }
     if (isBuilder && target?.depRole === 'OPTION' && target.optionGroupKey) {
-      setLines((prev) =>
-        prev.map((l, i) => {
-          if (l.optionGroupKey === target.optionGroupKey && l.depRole === 'OPTION') {
-            const on = lineKey(l, i) === key;
-            return { ...l, included: on };
+      const optGroup = target.optionGroupKey;
+      const selectedId = target.catalogItemId;
+
+      const optionMeta = [];
+      const seenOpt = new Set();
+      const pushOpt = (l) => {
+        if (!l?.catalogItemId || seenOpt.has(l.catalogItemId)) return;
+        if (l.depRole !== 'OPTION' || l.optionGroupKey !== optGroup) return;
+        seenOpt.add(l.catalogItemId);
+        optionMeta.push(l);
+      };
+      for (const l of lines) pushOpt(l);
+      for (const l of template?.lines || []) pushOpt(l);
+
+      const nestedOptionIds = new Set(
+        optionMeta.filter((l) => l.isNestedKit === true).map((l) => l.catalogItemId)
+      );
+      const groupHasNestedPf = nestedOptionIds.size > 0 || target.isNestedKit === true;
+
+      // Opciones hoja (TE-0014 / TE-0015): solo radio, sin inventar filas PF
+      if (!groupHasNestedPf) {
+        setLines((prev) =>
+          sortKitModalLines(
+            prev
+              .map((l) => {
+                if (l.optionGroupKey === optGroup && l.depRole === 'OPTION') {
+                  return { ...l, included: l.catalogItemId === selectedId };
+                }
+                if (
+                  l.installParentId &&
+                  optGroup &&
+                  prev.some(
+                    (p) =>
+                      p.optionGroupKey === optGroup &&
+                      p.catalogItemId === l.installParentId &&
+                      p.catalogItemId !== selectedId
+                  )
+                ) {
+                  return null;
+                }
+                return l;
+              })
+              .filter(Boolean)
+          )
+        );
+        if (target.installFormsEnabled) {
+          (async () => {
+            const meta = await ensureInstallFormsMeta({ ...target, included: true });
+            const formId = meta?.selectedFormId;
+            if (formId) await applyInstallFormForParent({ ...target, included: true }, formId);
+          })();
+        }
+        return;
+      }
+
+      const switched = lines
+        .map((l) => {
+          if (l.optionGroupKey === optGroup && l.depRole === 'OPTION' && l.isNestedKit) {
+            const on = l.catalogItemId === selectedId;
+            return {
+              ...l,
+              included: on,
+              ...(on
+                ? {}
+                : { nestedConfigured: false, nestedBlockStub: false, nestedDefault: false }),
+            };
           }
-          // Quitar formas de otras opciones del mismo grupo
+          if (l.optionGroupKey === optGroup && l.depRole === 'OPTION' && !l.isNestedKit) {
+            // No debe haber hojas OPTION en grupo de PF; si quedan, alinear included
+            return { ...l, included: l.catalogItemId === selectedId };
+          }
           if (
             l.installParentId &&
-            target.optionGroupKey &&
-            prev.some(
+            optGroup &&
+            lines.some(
               (p) =>
-                p.optionGroupKey === target.optionGroupKey &&
+                p.optionGroupKey === optGroup &&
                 p.catalogItemId === l.installParentId &&
-                lineKey(p, 0) !== key
+                p.catalogItemId !== selectedId
             )
           ) {
             return null;
           }
           return l;
-        }).filter(Boolean)
-      );
-      const next = { ...target, included: true };
-      if (next.isNestedKit) {
-        openNestedConfig(next, key);
+        })
+        .filter(Boolean)
+        .filter((l) => {
+          // Contenido colgado del PF opción (directo o anidado más profundo)
+          if (l.nestedRootParentId && nestedOptionIds.has(l.nestedRootParentId)) {
+            return l.nestedRootParentId === selectedId;
+          }
+          const gKey = String(l.componentGroupKey || '');
+          if (gKey.startsWith('nested:')) {
+            const parsed = parseNestedGroupKey(gKey);
+            const rootId = l.nestedRootParentId || parsed?.rootId;
+            if (rootId && nestedOptionIds.has(rootId)) return rootId === selectedId;
+            const parentId = l.nestedParentId || parsed?.nestId;
+            if (parentId && nestedOptionIds.has(parentId)) return parentId === selectedId;
+          }
+          return true;
+        });
+
+      // Reponer solo PF anidados no elegidos (nunca ítems hoja como TE-*)
+      let withSiblings = switched;
+      for (const opt of optionMeta) {
+        if (!opt.isNestedKit) continue;
+        if (opt.catalogItemId === selectedId) continue;
+        const hasRow = withSiblings.some(
+          (l) => l.catalogItemId === opt.catalogItemId && l.isNestedKit
+        );
+        if (hasRow) continue;
+        withSiblings = [
+          ...withSiblings,
+          {
+            ...opt,
+            included: false,
+            isNestedKit: true,
+            nestedConfigured: false,
+            nestedBlockStub: false,
+            unitPrice: Number(opt.unitPrice) || 0,
+          },
+        ];
+      }
+
+      // Siempre re-expandir el PF opción elegido para que cambien sus anidados
+      if (target.isNestedKit) {
+        (async () => {
+          try {
+            setNestedBusy(true);
+            const expanded = await expandOpaqueNestedLine(
+              { ...target, included: true, nestedConfigured: false, nestedBlockStub: false },
+              key,
+              withSiblings
+            );
+            setLines(expanded);
+          } catch (e) {
+            setPickErr(e.message || 'No se pudo cargar la opción del producto final.');
+            setLines(sortKitModalLines(withSiblings));
+          } finally {
+            setNestedBusy(false);
+          }
+        })();
         return;
       }
-      if (next.installFormsEnabled) {
+      setLines(sortKitModalLines(withSiblings));
+      if (target.installFormsEnabled) {
         (async () => {
-          const meta = await ensureInstallFormsMeta(next);
+          const meta = await ensureInstallFormsMeta({ ...target, included: true });
           const formId = meta?.selectedFormId;
-          if (formId) await applyInstallFormForParent(next, formId);
+          if (formId) await applyInstallFormForParent({ ...target, included: true }, formId);
         })();
       }
       return;
@@ -1266,6 +1673,8 @@ export function KitInstanceModal({
     const selected = [];
     for (const l of working) {
       if (l.included === false) continue;
+      // Stub del PF opción: solo UI (radio); el precio va en las hojas nested:*
+      if (l.nestedBlockStub || (l.isNestedKit && l.nestedConfigured === true)) continue;
       if (l.isNestedKit && l.nestedConfigured !== true) {
         setPickErr(
           `Configure el producto final anidado ${l.codigo || ''} para fijar su precio (o deje los predeterminados).`
@@ -1325,46 +1734,60 @@ export function KitInstanceModal({
           return;
         }
       }
-      const nestedParentsNeeded = new Set();
-      for (const l of template.lines || []) {
-        if (l.isNestedKit && l.depRole === 'FIXED') nestedParentsNeeded.add(l.catalogItemId);
-        if (l.nestedParentId && (l.nestedDefault || l.depRole === 'FIXED')) {
-          nestedParentsNeeded.add(l.nestedParentId);
-        }
-      }
-      for (const parentId of nestedParentsNeeded) {
-        const covered = selected.some((s) => (s.componentGroupKey || '') === nestedGroupKey(parentId));
-        if (!covered) {
-          setPickErr('Configure el producto final anidado fijo para fijar su precio.');
+      // Solo el árbol actual (working). El template inicial no vale: al pasar
+      // PF-0012→PF-0018 seguía exigiendo padres de la opción anterior (p.ej. PF-0012).
+      for (const l of working) {
+        if (l.included === false) continue;
+        if (l.isNestedKit && !l.nestedBlockStub && l.nestedConfigured !== true) {
+          setPickErr(
+            `Configure el producto final anidado ${l.codigo || ''} para fijar su precio.`
+          );
           return;
         }
       }
+      // Solo radios del nivel actual (opt:* / stubs PF). Ignorar hojas nested
+      // (p.ej. 2 subcapítulos bajo PF-0018 no son opciones de «SISTEMA BLAST CHILLER»).
       const groups = new Map();
-      for (const l of lines) {
+      for (const l of working) {
         if (l.depRole !== 'OPTION' || !l.optionGroupKey) continue;
+        const g = String(l.componentGroupKey || '');
+        if (g.startsWith('nested:') || g.startsWith('install:')) continue;
+        if (l.nestedRootParentId || (l.nestedParentId && !l.isNestedKit)) continue;
         if (!groups.has(l.optionGroupKey)) groups.set(l.optionGroupKey, []);
         groups.get(l.optionGroupKey).push(l);
       }
       for (const [gKey, opts] of groups) {
-        const sel = opts.filter((l) => {
-          if (l.isNestedKit) {
-            return selected.some((s) => (s.componentGroupKey || '') === `nested:${l.catalogItemId}`);
+        const byId = new Map();
+        for (const l of opts) {
+          if (!l.catalogItemId) continue;
+          const prev = byId.get(l.catalogItemId);
+          if (!prev || (l.included !== false && prev.included === false)) {
+            byId.set(l.catalogItemId, l);
           }
-          return l.included !== false;
-        });
-        // también contar hojas nested ya expandidas
-        const nestedSel = opts.filter((o) =>
-          selected.some((s) => (s.componentGroupKey || '') === `nested:${o.catalogItemId}`)
-        );
-        const count = new Set([
-          ...sel.filter((l) => !l.isNestedKit).map((l) => l.catalogItemId),
-          ...nestedSel.map((l) => l.catalogItemId),
-        ]).size;
-        if (count !== 1) {
+        }
+        const selectedOptIds = [...byId.values()]
+          .filter((l) => l.included !== false)
+          .map((l) => l.catalogItemId);
+        if (selectedOptIds.length !== 1) {
           setPickErr(`Seleccione exactamente una opción en «${opts[0]?.optionGroupLabel || gKey}».`);
           return;
         }
-        for (const o of opts) {
+        const selectedId = selectedOptIds[0];
+        const sel = byId.get(selectedId);
+        if (sel?.isNestedKit) {
+          const hasLeaves = selected.some((s) => {
+            if (s.nestedRootParentId === selectedId || s.nestedParentId === selectedId) return true;
+            const gk = String(s.componentGroupKey || '');
+            return gk === `nested:${selectedId}` || gk.startsWith(`nested:${selectedId}/`);
+          });
+          if (!hasLeaves && sel.nestedConfigured !== true && !sel.nestedBlockStub) {
+            setPickErr(
+              `Configure el producto final anidado ${sel.codigo || ''} para fijar su precio.`
+            );
+            return;
+          }
+        }
+        for (const o of byId.values()) {
           if (o.included === false || !o.installFormsEnabled) continue;
           const hasFormLines = selected.some(
             (s) => (s.componentGroupKey || '') === installGroupKey(o.catalogItemId)
@@ -1415,8 +1838,8 @@ export function KitInstanceModal({
 
   const helpText = isBuilder
     ? editMode
-      ? 'Modo configuración: los fijos van siempre; elija una opción por grupo. Un PF anidado debe configurarse para fijar precio.'
-      : 'Modo configuración: equipos fijos incluidos; seleccione exactamente una opción por grupo. Configure PF anidados para obtener el precio.'
+      ? 'Elija una opción por grupo en este nivel. El detalle de cada PF anidado se ve en «Anidado»; use «Cambiar» para entrar a ese producto final y ajustar sus opciones.'
+      : 'En este nivel: fijos + una opción por grupo. Los PF anidados aparecen como bloques «Anidado» (solo lectura aquí). «Cambiar» abre ese PF para elegir sus opciones internas.'
     : editMode
       ? hidePrices
         ? 'Edite sub-grupos y, si desea, un descuento % al conjunto. Abajo ve la vista consolidada del presupuesto.'
@@ -1453,6 +1876,35 @@ export function KitInstanceModal({
         </>
       }
     >
+      {Array.isArray(nestPath) && nestPath.length > 0 ? (
+        <p
+          className="mono"
+          style={{
+            fontSize: 12,
+            marginBottom: 10,
+            lineHeight: 1.45,
+            color: 'var(--cyan)',
+            letterSpacing: '0.02em',
+          }}
+          title="Ruta de productos finales anidados"
+        >
+          {nestPath.map((step, i) => (
+            <span key={`${step.codigo || 'x'}-${i}`}>
+              {i > 0 ? <span style={{ opacity: 0.55 }}> › </span> : null}
+              <strong>{step.codigo || 'PF'}</strong>
+              {step.descripcion ? (
+                <span style={{ opacity: 0.85 }}>
+                  {' '}
+                  — {String(step.descripcion).slice(0, 48)}
+                  {String(step.descripcion).length > 48 ? '…' : ''}
+                </span>
+              ) : null}
+            </span>
+          ))}
+          <span style={{ opacity: 0.55 }}> › </span>
+          <strong>{template?.codigo || '…'}</strong>
+        </p>
+      ) : null}
       <p className="muted mono" style={{ fontSize: 12, marginBottom: 12, lineHeight: 1.45 }}>
         {helpText}
         {hidePrices ? (
@@ -1603,69 +2055,202 @@ export function KitInstanceModal({
                 const groupSort = isTelGroup
                   ? TELEMETRY_GROUP_SORT
                   : Number(l.componentGroupSort) || 0;
-                const subTone = Math.max(1, Math.floor(groupSort) || 1);
+                const nestParsed = parseNestedGroupKey(l.componentGroupKey);
+                const nestDepth = Number(l.nestedDepth) || (nestParsed && nestParsed.rootId !== nestParsed.nestId ? 2 : nestParsed ? 1 : 0);
+                const subTone = Math.max(1, Math.floor(groupSort) || nestDepth || 1);
                 const subClass =
-                  groupSort > 0 ? ` kit-modal-sub-${((subTone - 1) % 4) + 1}` : '';
+                  groupSort > 0 || nestDepth > 0 ? ` kit-modal-sub-${((subTone - 1) % 4) + 1}` : '';
                 const key = lineKey(l, idx);
                 const prev = idx > 0 ? lines[idx - 1] : null;
-                // Telemetría / Forma: un solo encabezado por clave (no partir por sort legacy)
+                const gKeyStr = String(l.componentGroupKey || '');
+                const isNestedGroup = gKeyStr.startsWith('nested:');
+                // nested / tel / install: un encabezado por clave (no partir por sort)
                 const groupSig = isTelGroup
                   ? 'telemetry'
-                  : isInstallGroup
-                    ? String(l.componentGroupKey)
-                    : `${l.componentGroupKey || 'template'}::${groupSort}`;
-                const prevIsTel = prev && String(prev.componentGroupKey || '') === 'telemetry';
-                const prevIsInstall =
-                  prev && String(prev.componentGroupKey || '').startsWith('install:');
+                  : isInstallGroup || isNestedGroup
+                    ? gKeyStr
+                    : `${gKeyStr || 'template'}::${groupSort}`;
+                const prevGKey = prev ? String(prev.componentGroupKey || '') : '';
+                const prevIsTel = prevGKey === 'telemetry';
+                const prevIsInstall = prevGKey.startsWith('install:');
+                const prevIsNested = prevGKey.startsWith('nested:');
                 const prevSig = !prev
                   ? null
                   : prevIsTel
                     ? 'telemetry'
-                    : prevIsInstall
-                      ? String(prev.componentGroupKey)
-                      : `${prev.componentGroupKey || 'template'}::${Number(prev.componentGroupSort) || 0}`;
-                const showGroupHdr = groupSort > 0 && groupSig !== prevSig;
+                    : prevIsInstall || prevIsNested
+                      ? prevGKey
+                      : `${prevGKey || 'template'}::${Number(prev.componentGroupSort) || 0}`;
+                const showGroupHdr = (groupSort > 0 || isNestedGroup) && groupSig !== prevSig;
+                const isDeepNest = Boolean(nestParsed && nestParsed.rootId !== nestParsed.nestId);
+                // Capítulo = PF opción (PF-0012) o anidado de 1er nivel (PF-0001)
+                const showChapterHdr =
+                  showGroupHdr &&
+                  isNestedGroup &&
+                  l.nestedRootParentId &&
+                  (!prev || prev.nestedRootParentId !== l.nestedRootParentId);
+                // Subcapítulo solo si hay PF interno distinto del capítulo
+                const showSubHdr = showGroupHdr && isDeepNest;
+                // Capítulo fijo (sin radio): separar visualmente del bloque de opciones
+                const isFixedChapter =
+                  showChapterHdr &&
+                  !l.nestedParentOptionGroupKey &&
+                  !(isBuilder && l.depRole === 'OPTION');
+                // Ítem directo del capítulo cuando también hay subcapítulo
+                // (p.ej. TE-0134 bajo PF-0012, no dentro de PF-0011)
+                const chapterHasSub =
+                  Boolean(l.nestedRootParentId) &&
+                  lines.some(
+                    (x) =>
+                      x.nestedRootParentId === l.nestedRootParentId &&
+                      (Number(x.nestedDepth) > 1 ||
+                        (parseNestedGroupKey(x.componentGroupKey)?.rootId !==
+                          parseNestedGroupKey(x.componentGroupKey)?.nestId &&
+                          parseNestedGroupKey(x.componentGroupKey)?.rootId === l.nestedRootParentId))
+                  );
+                const isChapterDirect =
+                  isNestedGroup && nestDepth === 1 && !isDeepNest && chapterHasSub;
+                const chapterCodigo =
+                  l.nestedRootParentCodigo ||
+                  (catalogItems || []).find((it) => it.id === l.nestedRootParentId)?.codigo ||
+                  'PF';
+                const chapterDesc =
+                  l.nestedRootParentDescripcion ||
+                  (catalogItems || []).find((it) => it.id === l.nestedRootParentId)?.descripcion ||
+                  '';
                 const groupTotal = lines
                   .filter(
                     (x) =>
                       (x.componentGroupKey || '') === l.componentGroupKey && x.included !== false
                   )
                   .reduce((s, x) => s + Number(x.qty) * Number(x.unitPrice), 0);
+                const chapterTotal = showChapterHdr
+                  ? lines
+                      .filter(
+                        (x) =>
+                          x.nestedRootParentId === l.nestedRootParentId && x.included !== false
+                      )
+                      .reduce((s, x) => s + Number(x.qty) * Number(x.unitPrice), 0)
+                  : 0;
+                const isOptRow = isBuilder && l.depRole === 'OPTION' && l.optionGroupKey;
+                const isOptPfStub = Boolean(isOptRow && l.isNestedKit);
+                const optGroupKey = isOptRow ? l.optionGroupKey : null;
+                const showOptGroupHdr =
+                  Boolean(optGroupKey) &&
+                  (!prev ||
+                    prev.depRole !== 'OPTION' ||
+                    prev.optionGroupKey !== optGroupKey);
+                const optGroupCount = optGroupKey
+                  ? lines.filter(
+                      (x) => x.depRole === 'OPTION' && x.optionGroupKey === optGroupKey
+                    ).length
+                  : 0;
+                const optGroupLabel =
+                  l.optionGroupLabel || l.componentGroupLabel || 'Grupo de opción';
                 return (
                   <Fragment key={key}>
-                    {showGroupHdr && (
+                    {showOptGroupHdr && (
+                      <tr className="kit-modal-group-hdr kit-modal-group-hdr--options">
+                        <td colSpan={hidePrices ? 5 : 7}>
+                          <div className="kit-modal-group-hdr__row">
+                            <span>
+                              {optGroupLabel}
+                              <span className="tag" style={{ marginLeft: 8, fontSize: 9 }}>
+                                radio · 1 de {optGroupCount}
+                              </span>
+                            </span>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                    {showChapterHdr && (
+                      <tr
+                        className={`kit-modal-group-hdr kit-modal-group-hdr--chapter${
+                          isFixedChapter ? ' kit-modal-group-hdr--fixed-sep' : ''
+                        }${subClass}`}
+                      >
+                        <td colSpan={hidePrices ? 5 : 7}>
+                          <div className="kit-modal-group-hdr__row">
+                            <span>
+                              {nestedGroupLabel(chapterCodigo, chapterDesc)}
+                              <span className="tag" style={{ marginLeft: 8, fontSize: 9 }}>
+                                {isFixedChapter ? 'fijo' : 'capítulo'}
+                              </span>
+                              {l.nestedDefault === true && !showSubHdr && (
+                                <span className="tag" style={{ marginLeft: 6, fontSize: 9 }} title="Configuración predeterminada">
+                                  predeterminado
+                                </span>
+                              )}
+                            </span>
+                            <span className="kit-modal-group-hdr__actions">
+                              {!hidePrices && (
+                                <span className="mono" style={{ fontSize: 11, color: 'var(--cyan)' }}>
+                                  {formatUsd(chapterTotal)}
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                className="btn btn-ghost mono"
+                                style={{ fontSize: 10 }}
+                                disabled={busy || nestedBusy}
+                                onClick={() => openNestedChange(l.nestedRootParentId)}
+                                title="Modificar este producto final (abre su modal)"
+                              >
+                                {nestedBusy ? '…' : 'Cambiar'}
+                              </button>
+                            </span>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                    {showSubHdr && (
+                      <tr className={`kit-modal-group-hdr kit-modal-group-hdr--sub${subClass}`}>
+                        <td colSpan={hidePrices ? 5 : 7}>
+                          <div className="kit-modal-group-hdr__row" style={{ paddingLeft: 14 }}>
+                            <span>
+                              {nestedGroupLabel(
+                                l.nestedParentCodigo || nestParsed?.nestId,
+                                l.nestedParentDescripcion
+                              )}
+                              <span className="tag" style={{ marginLeft: 8, fontSize: 9 }}>
+                                subcapítulo
+                              </span>
+                              {l.nestedDefault === true && (
+                                <span className="tag" style={{ marginLeft: 6, fontSize: 9 }} title="Configuración predeterminada">
+                                  predeterminado
+                                </span>
+                              )}
+                            </span>
+                            <span className="kit-modal-group-hdr__actions">
+                              {!hidePrices && (
+                                <span className="mono" style={{ fontSize: 11, color: 'var(--cyan)' }}>
+                                  {formatUsd(groupTotal)}
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                className="btn btn-ghost mono"
+                                style={{ fontSize: 10 }}
+                                disabled={busy || nestedBusy}
+                                onClick={() =>
+                                  openNestedChange(
+                                    l.nestedParentId || nestParsed?.nestId || nestParsed?.rootId
+                                  )
+                                }
+                                title="Modificar el PF interno (abre su modal)"
+                              >
+                                {nestedBusy ? '…' : 'Cambiar'}
+                              </button>
+                            </span>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                    {showGroupHdr && !isNestedGroup && (
                       <tr className={`kit-modal-group-hdr${subClass}`}>
                         <td colSpan={hidePrices ? 5 : 7}>
                           <div className="kit-modal-group-hdr__row">
                             <span>{l.componentGroupLabel || `Sub-grupo ${groupSort}`}</span>
-                            {String(l.componentGroupKey || '').startsWith('nested:') && (
-                              <span className="kit-modal-group-hdr__actions">
-                                {l.nestedDefault === true && (
-                                  <span className="tag" style={{ fontSize: 9 }} title="Configuración predeterminada">
-                                    predeterminado
-                                  </span>
-                                )}
-                                {!hidePrices && (
-                                  <span className="mono" style={{ fontSize: 11, color: 'var(--cyan)' }}>
-                                    {formatUsd(groupTotal)}
-                                  </span>
-                                )}
-                                <button
-                                  type="button"
-                                  className="btn btn-ghost mono"
-                                  style={{ fontSize: 10 }}
-                                  disabled={busy || nestedBusy}
-                                  onClick={() =>
-                                    openNestedChange(
-                                      l.nestedParentId ||
-                                        String(l.componentGroupKey || '').replace(/^nested:/, '')
-                                    )
-                                  }
-                                >
-                                  {nestedBusy ? '…' : 'Cambiar'}
-                                </button>
-                              </span>
-                            )}
                             {isTelGroup && (
                               <span className="kit-modal-group-hdr__actions">
                                 {!hidePrices && (
@@ -1688,18 +2273,32 @@ export function KitInstanceModal({
                         </td>
                       </tr>
                     )}
-                    <tr className={(l.included === false ? 'kit-line--off' : '') + subClass}>
+                    <tr
+                      className={
+                        (l.included === false ? 'kit-line--off' : '') +
+                        subClass +
+                        (nestDepth > 1 ? ` kit-modal-row--nested-${nestDepth}` : '') +
+                        (isChapterDirect ? ' kit-modal-row--chapter-direct' : '')
+                      }
+                    >
                       <td>
-                        {isBuilder && l.depRole === 'FIXED' ? (
+                        {String(l.componentGroupKey || '').startsWith('nested:') && !l.isNestedKit ? (
+                          <input
+                            type="checkbox"
+                            checked
+                            disabled
+                            title="Componente del bloque anidado (use Cambiar en el PF)"
+                          />
+                        ) : isBuilder && l.depRole === 'FIXED' ? (
                           <input type="checkbox" checked disabled title="Componente fijo" />
-                        ) : isBuilder && l.depRole === 'OPTION' && l.optionGroupKey ? (
+                        ) : isOptRow ? (
                           <input
                             type="radio"
                             name={`kit-opt-${l.optionGroupKey}`}
                             checked={l.included !== false}
                             disabled={busy || nestedBusy}
                             onChange={() => toggleLine(key)}
-                            title="Elegir esta opción"
+                            title="Elegir este producto final"
                           />
                         ) : (
                           <input
@@ -1711,14 +2310,19 @@ export function KitInstanceModal({
                           />
                         )}
                       </td>
-                      <td className="mono">
+                      <td className={`mono${isChapterDirect ? ' kit-modal-code--direct' : ''}`}>
                         {l.codigo}
                         {l.isNestedKit ? (
                           <span className="tag" style={{ marginLeft: 6, fontSize: 9, borderColor: 'var(--violet)', color: 'var(--violet)' }}>
                             PF
                           </span>
                         ) : null}
-                        {l.depRole === 'FIXED' ? (
+                        {isChapterDirect ? (
+                          <span className="tag" style={{ marginLeft: 6, fontSize: 9 }} title="Componente directo del capítulo (no del subcapítulo)">
+                            directo
+                          </span>
+                        ) : null}
+                        {l.depRole === 'FIXED' && !String(l.componentGroupKey || '').startsWith('nested:') ? (
                           <span className="tag tag--ok" style={{ marginLeft: 6, fontSize: 9 }}>
                             fijo
                           </span>
@@ -1726,7 +2330,26 @@ export function KitInstanceModal({
                       </td>
                       <td>
                         {l.descripcion}
-                        {l.isNestedKit && (
+                        {isOptPfStub && l.included !== false ? (
+                          <span className="tag" style={{ marginLeft: 8, fontSize: 9, borderColor: 'var(--violet)', color: 'var(--violet)' }}>
+                            seleccionado
+                          </span>
+                        ) : null}
+                        {l.isNestedKit &&
+                        l.included !== false &&
+                        (l.nestedConfigured || l.nestedBlockStub) &&
+                        !isOptPfStub ? (
+                          <button
+                            type="button"
+                            className="btn btn-ghost mono"
+                            style={{ fontSize: 10, marginLeft: 8 }}
+                            disabled={busy || nestedBusy}
+                            onClick={() => openNestedChange(l.catalogItemId)}
+                          >
+                            {nestedBusy ? '…' : 'Cambiar'}
+                          </button>
+                        ) : null}
+                        {l.isNestedKit && l.included !== false && !l.nestedConfigured && !l.nestedBlockStub && (
                           <button
                             type="button"
                             className="btn btn-ghost mono"
@@ -1772,37 +2395,68 @@ export function KitInstanceModal({
                         )}
                       </td>
                       <td className="num">
-                        <input
-                          type="number"
-                          min="0.001"
-                          step="any"
-                          className="form-input table-input mono"
-                          style={{ width: 72 }}
-                          value={l.qty}
-                          disabled={busy || l.included === false}
-                          onChange={(e) => setLineQty(key, e.target.value)}
-                        />
+                        {isOptPfStub || l.nestedBlockStub || (l.isNestedKit && l.nestedConfigured) ? (
+                          <span className="mono muted">{l.qty}</span>
+                        ) : (
+                          <input
+                            type="number"
+                            min="0.001"
+                            step="any"
+                            className="form-input table-input mono"
+                            style={{ width: 72 }}
+                            value={l.qty}
+                            disabled={
+                              busy ||
+                              l.included === false ||
+                              (String(l.componentGroupKey || '').startsWith('nested:') && !l.isNestedKit)
+                            }
+                            onChange={(e) => setLineQty(key, e.target.value)}
+                          />
+                        )}
                       </td>
                       {!hidePrices && (
                         <td className="num">
-                          <input
-                            type="number"
-                            min="0"
-                            step="0.01"
-                            className="form-input table-input mono"
-                            style={{ width: 96 }}
-                            value={l.unitPrice}
-                            disabled={busy || l.included === false}
-                            aria-label={`Precio unitario ${l.codigo || ''}`}
-                            onChange={(e) => setLinePrice(key, e.target.value)}
-                          />
+                          {isOptPfStub || l.nestedBlockStub || (l.isNestedKit && l.nestedConfigured) ? (
+                            <span
+                              className="mono muted"
+                              title="El total está en el bloque anidado al seleccionar la opción"
+                            >
+                              —
+                            </span>
+                          ) : (
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              className="form-input table-input mono"
+                              style={{ width: 96 }}
+                              value={l.unitPrice}
+                              disabled={
+                                busy ||
+                                l.included === false ||
+                                (String(l.componentGroupKey || '').startsWith('nested:') && !l.isNestedKit)
+                              }
+                              aria-label={`Precio unitario ${l.codigo || ''}`}
+                              onChange={(e) => setLinePrice(key, e.target.value)}
+                            />
+                          )}
                         </td>
                       )}
                       {!hidePrices && (
-                        <td className="num mono">{l.included !== false ? formatUsd(sub) : '—'}</td>
+                        <td className="num mono">
+                          {isOptPfStub || l.nestedBlockStub || (l.isNestedKit && l.nestedConfigured)
+                            ? '—'
+                            : l.included !== false
+                              ? formatUsd(sub)
+                              : '—'}
+                        </td>
                       )}
                       <td>
-                        {isFixedRequiredLine(l) ? (
+                        {isOptPfStub || l.nestedBlockStub || (l.isNestedKit && l.nestedConfigured) ? (
+                          <span className="muted mono" style={{ fontSize: 10 }} title="Seleccione el PF; detalle debajo">
+                            opción
+                          </span>
+                        ) : isFixedRequiredLine(l) ? (
                           <span className="muted mono" style={{ fontSize: 10 }} title="Componente fijo obligatorio">
                             fijo
                           </span>
@@ -1932,6 +2586,13 @@ export function KitInstanceModal({
           catalogItems={catalogItems}
           busy={false}
           hidePrices={hidePrices}
+          nestPath={[
+            ...(Array.isArray(nestPath) ? nestPath : []),
+            {
+              codigo: template?.codigo || '',
+              descripcion: template?.descripcion || template?.kitBaseDesc || '',
+            },
+          ]}
           onClose={() => setNestedPick(null)}
           onConfirm={applyNestedSelection}
           fetchDependencyBundle={fetchDependencyBundle}

@@ -35,7 +35,7 @@ const { pricesDiffer } = require('./projectItemPriceApproval');
 const { prepareBundleTelemetry } = require('./telemetryAccess');
 
 const INSTANCE_LABEL_MAX = 50;
-const GROUP_KEY_MAX = 64;
+const GROUP_KEY_MAX = 160;
 const GROUP_LABEL_MAX = 300;
 
 function clipVarchar(value, max) {
@@ -241,6 +241,33 @@ function isTemplateGroupRow(r) {
   return key === 'template' && sort === 0;
 }
 
+/** nested:{id} | nested:{root}/{inner} */
+function parseNestedGroupKey(key) {
+  const k = String(key || '');
+  if (!k.startsWith('nested:')) return null;
+  const rest = k.slice('nested:'.length);
+  if (rest.includes('/')) {
+    const [rootId, nestId] = rest.split('/');
+    return { rootId, nestId };
+  }
+  return { rootId: rest, nestId: rest };
+}
+
+function rowCoversNestedKit(compRows, kitId, kitCodigo) {
+  if (!kitId && !kitCodigo) return false;
+  return (compRows || []).some((r) => {
+    const g = String(r.component_group_key || '');
+    if (!g.startsWith('nested:')) return false;
+    if (kitId && (g === `nested:${kitId}` || g.startsWith(`nested:${kitId}/`) || g.endsWith(`/${kitId}`))) {
+      return true;
+    }
+    if (kitCodigo && (g === `nested:${kitCodigo}` || g.startsWith(`nested:${kitCodigo}/`))) {
+      return true;
+    }
+    return false;
+  });
+}
+
 async function recalcBundleHeaderTotals(client, bundleId, { discountPct } = {}) {
   const q = client.query.bind(client);
   const { rows: comps } = await q(
@@ -307,27 +334,52 @@ async function fetchBundleEditPayload(projectId, bundleId, client = null) {
   const lines = [];
   const usedTemplateRowIds = new Set();
 
+  const isBuilderDep = String(kitMeta?.kit_config_mode || '').toUpperCase() === 'BUILDER';
   for (const dep of deps) {
-    const nestedKey = `nested:${dep.childItemId}`;
-    const nestedKeyByCode = dep.child?.codigo ? `nested:${dep.child.codigo}` : null;
-    const hasNestedExpansion = compRows.some(
-      (r) =>
-        r.component_group_key === nestedKey ||
-        (nestedKeyByCode && r.component_group_key === nestedKeyByCode)
-    );
-    // Si el hijo KIT ya está expandido, no agregar línea opaca
-    if (hasNestedExpansion && dep.child?.isKit) {
-      continue;
-    }
+    const role = dep.role || 'OPTION';
+    const hasNestedExpansion = rowCoversNestedKit(compRows, dep.childItemId, dep.child?.codigo);
     const existing = templateRows.find(
       (r) => r.catalog_item_id === dep.childItemId && !usedTemplateRowIds.has(r.id)
     );
+
+    // FIXED KIT ya expandido en hojas nested:* → no línea opaca
+    if (hasNestedExpansion && dep.child?.isKit && role === 'FIXED') {
+      continue;
+    }
+
+    // OPTION KIT: siempre stub de radio (como al agregar); included si hay hojas
+    if (dep.child?.isKit && role === 'OPTION' && isBuilderDep) {
+      if (existing) usedTemplateRowIds.add(existing.id);
+      const selected = hasNestedExpansion || (existing && existing.included !== false);
+      lines.push({
+        catalogItemId: dep.childItemId,
+        codigo: dep.child?.codigo || existing?.codigo || '',
+        descripcion: dep.child?.descripcion || existing?.descripcion || '',
+        unidad: dep.child?.unidad || existing?.unidad || 'UND',
+        tipo: dep.child?.tipo || existing?.tipo || 'ACTIVO',
+        unitPrice: 0,
+        qtyPerMain: Number(dep.qty) || 1,
+        qty: Math.round(Number(dep.qty) * mainQty * 1000) / 1000,
+        included: Boolean(selected),
+        fromTemplate: true,
+        depRole: 'OPTION',
+        optionGroupKey: dep.optionGroupKey || null,
+        optionGroupLabel: dep.optionGroupLabel || null,
+        optionGroupSort: Number(dep.optionGroupSort) || 0,
+        isNestedKit: true,
+        nestedConfigured: Boolean(hasNestedExpansion),
+        nestedBlockStub: Boolean(hasNestedExpansion),
+        componentGroupKey: dep.optionGroupKey ? `opt:${dep.optionGroupKey}` : 'template',
+        componentGroupLabel: dep.optionGroupLabel || dep.optionGroupKey || null,
+        componentGroupSort: 10 + (Number(dep.optionGroupSort) || 0),
+      });
+      continue;
+    }
+
     if (existing) {
       usedTemplateRowIds.add(existing.id);
       lines.push(mapCompRowToLine(existing, { fromTemplate: true }));
     } else {
-      const role = dep.role || 'OPTION';
-      const isBuilderDep = String(kitMeta?.kit_config_mode || '').toUpperCase() === 'BUILDER';
       lines.push({
         catalogItemId: dep.childItemId,
         codigo: dep.child?.codigo || '',
@@ -384,61 +436,104 @@ async function fetchBundleEditPayload(projectId, bundleId, client = null) {
     kitMeta && String(kitMeta.kit_config_mode || '').toUpperCase() === 'BUILDER' ? 'BUILDER' : 'LEGACY';
 
   // Marcar líneas plantilla que siguen siendo KIT (sin expandir) para reconfigurar
+  const catKitCache = new Map();
+  async function isKitItem(id) {
+    if (!id) return false;
+    if (catKitCache.has(id)) return catKitCache.get(id);
+    const { rows: catRows } = await q(
+      `SELECT c.is_kit_category FROM catalog_items i
+       JOIN catalog_categories c ON c.id = i.category_id WHERE i.id = $1`,
+      [id]
+    );
+    const v = catRows[0]?.is_kit_category === true;
+    catKitCache.set(id, v);
+    return v;
+  }
+  const itemMetaCache = new Map();
+  async function itemMeta(id) {
+    if (!id) return null;
+    if (itemMetaCache.has(id)) return itemMetaCache.get(id);
+    const meta = await fetchItemWithCategory(id, client);
+    itemMetaCache.set(id, meta);
+    return meta;
+  }
+
   const enrichedLines = [];
   for (const line of lines) {
     const groupKey = String(line.componentGroupKey || '');
-    const isNestedLeaf = groupKey.startsWith('nested:');
-    let isNestedKit = false;
-    if (line.catalogItemId && !isNestedLeaf) {
-      const { rows: catRows } = await q(
-        `SELECT c.is_kit_category FROM catalog_items i
-         JOIN catalog_categories c ON c.id = i.category_id WHERE i.id = $1`,
-        [line.catalogItemId]
-      );
-      isNestedKit = catRows[0]?.is_kit_category === true;
+    const nestParsed = parseNestedGroupKey(groupKey);
+    const isNestedLeaf = Boolean(nestParsed);
+    let isNestedKit = line.isNestedKit === true;
+    if (line.catalogItemId && !isNestedLeaf && line.nestedBlockStub !== true) {
+      isNestedKit = await isKitItem(line.catalogItemId);
     }
-    const nestedParentId = isNestedLeaf ? groupKey.slice('nested:'.length) : null;
+    const nestId = nestParsed?.nestId || null;
+    const rootId = nestParsed?.rootId || null;
     const dep = deps.find((d) => d.childItemId === line.catalogItemId);
-    const parentDep = nestedParentId
-      ? deps.find((d) => d.childItemId === nestedParentId || d.child?.codigo === nestedParentId)
+    const rootDep = rootId
+      ? deps.find((d) => d.childItemId === rootId || d.child?.codigo === rootId)
       : null;
-    const label = line.componentGroupLabel || '';
-    const nestedParentCodigo =
-      parentDep?.child?.codigo ||
-      (label.startsWith('Anidado — ') ? label.replace(/^Anidado — /, '').split(/\s+—\s+/)[0] : null);
-    const nestedParentDescripcion = parentDep?.child?.descripcion || null;
-    const nestedLabel =
-      nestedParentCodigo || nestedParentDescripcion
-        ? nestedParentCodigo && nestedParentDescripcion
+    const nestMeta = nestId ? await itemMeta(nestId) : null;
+    const rootMeta = rootId && rootId !== nestId ? await itemMeta(rootId) : null;
+    const nestedParentCodigo = nestMeta?.codigo || line.nestedParentCodigo || null;
+    const nestedParentDescripcion = nestMeta?.descripcion || line.nestedParentDescripcion || null;
+    const nestedRootParentCodigo = rootMeta?.codigo || rootDep?.child?.codigo || null;
+    const nestedRootParentDescripcion = rootMeta?.descripcion || rootDep?.child?.descripcion || null;
+    const isDeep = Boolean(rootId && nestId && rootId !== nestId);
+    const nestedLabel = isNestedLeaf
+      ? isDeep
+        ? `Anidado — ${nestedRootParentCodigo || 'PF'} › ${nestedParentCodigo || 'PF'}${
+            nestedParentDescripcion ? ` — ${nestedParentDescripcion}` : ''
+          }`
+        : nestedParentCodigo && nestedParentDescripcion
           ? `Anidado — ${nestedParentCodigo} — ${nestedParentDescripcion}`
-          : `Anidado — ${nestedParentCodigo || nestedParentDescripcion}`
-        : label || null;
-    // Si el BOM del padre ya trae este hijo como KIT dep y hay hojas nested:*, no marcar opaco
+          : `Anidado — ${nestedParentCodigo || nestedParentDescripcion || 'PF'}`
+      : line.componentGroupLabel || null;
     const hasLeavesForThis =
-      isNestedKit &&
-      compRows.some(
-        (r) =>
-          r.component_group_key === `nested:${line.catalogItemId}` ||
-          (line.codigo && r.component_group_key === `nested:${line.codigo}`)
-      );
+      isNestedKit && rowCoversNestedKit(compRows, line.catalogItemId, line.codigo);
+    const keepOptionStub = line.nestedBlockStub === true || (line.depRole === 'OPTION' && isNestedKit);
     enrichedLines.push({
       ...line,
-      isNestedKit: isNestedKit && !hasLeavesForThis,
-      nestedConfigured: isNestedLeaf || hasLeavesForThis || line.nestedConfigured === true,
-      nestedParentId: nestedParentId || line.nestedParentId || null,
+      isNestedKit: keepOptionStub ? true : isNestedKit && !hasLeavesForThis,
+      nestedConfigured:
+        isNestedLeaf ||
+        hasLeavesForThis ||
+        line.nestedConfigured === true ||
+        line.nestedBlockStub === true,
+      nestedBlockStub: keepOptionStub ? line.nestedBlockStub === true || hasLeavesForThis : false,
+      nestedParentId: nestId || line.nestedParentId || null,
       nestedParentCodigo: nestedParentCodigo || line.nestedParentCodigo || null,
       nestedParentDescripcion: nestedParentDescripcion || line.nestedParentDescripcion || null,
-      componentGroupLabel: isNestedLeaf ? nestedLabel || line.componentGroupLabel : line.componentGroupLabel,
+      nestedRootParentId: isNestedLeaf ? rootId : line.nestedRootParentId || null,
+      nestedRootParentCodigo: isNestedLeaf
+        ? nestedRootParentCodigo || nestedParentCodigo
+        : line.nestedRootParentCodigo || null,
+      nestedRootParentDescripcion: isNestedLeaf
+        ? nestedRootParentDescripcion || nestedParentDescripcion
+        : line.nestedRootParentDescripcion || null,
+      nestedParentOptionGroupKey: isNestedLeaf
+        ? rootDep?.optionGroupKey || line.nestedParentOptionGroupKey || null
+        : line.nestedParentOptionGroupKey || null,
+      nestedDepth: isNestedLeaf ? (isDeep ? 2 : 1) : line.nestedDepth || null,
+      componentGroupLabel: isNestedLeaf
+        ? nestedLabel || line.componentGroupLabel
+        : line.componentGroupLabel,
       nestedDefault: false,
-      depRole:
-        parentDep?.role ||
-        dep?.role ||
-        line.depRole ||
-        (mode === 'BUILDER' ? 'OPTION' : 'OPTION'),
-      optionGroupKey:
-        parentDep?.optionGroupKey || dep?.optionGroupKey || line.optionGroupKey || null,
-      optionGroupLabel:
-        parentDep?.optionGroupLabel || dep?.optionGroupLabel || line.optionGroupLabel || null,
+      depRole: keepOptionStub
+        ? 'OPTION'
+        : isNestedLeaf
+          ? 'FIXED'
+          : dep?.role || line.depRole || (mode === 'BUILDER' ? 'OPTION' : 'OPTION'),
+      optionGroupKey: keepOptionStub
+        ? line.optionGroupKey || dep?.optionGroupKey || null
+        : isNestedLeaf
+          ? null
+          : dep?.optionGroupKey || line.optionGroupKey || null,
+      optionGroupLabel: keepOptionStub
+        ? line.optionGroupLabel || dep?.optionGroupLabel || null
+        : isNestedLeaf
+          ? null
+          : dep?.optionGroupLabel || line.optionGroupLabel || null,
     });
   }
 

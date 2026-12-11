@@ -291,12 +291,18 @@ function nestedGroupPrefix(childItemId, codigo) {
 
 function lineCoversNested(lines, childItemId, codigo) {
   const { byId, byCode } = nestedGroupPrefix(childItemId, codigo);
+  const id = childItemId ? String(childItemId) : '';
   return (lines || []).some((l) => {
     if (l.included === false) return false;
+    // Capítulo / subcapítulo (jerarquía nested:outer/inner)
+    if (id && (l.nestedRootParentId === id || l.nestedParentId === id)) return true;
     const key = String(l.componentGroupKey || '');
     if (byId && key === byId) return true;
     if (byCode && key === byCode) return true;
-    if (byId && key.startsWith(`${byId}:`)) return true;
+    // nested:{id}/… (subcapítulo) o legado nested:{id}:…
+    if (byId && (key.startsWith(`${byId}/`) || key.startsWith(`${byId}:`))) return true;
+    if (byCode && (key.startsWith(`${byCode}/`) || key.startsWith(`${byCode}:`))) return true;
+    if (id && key.endsWith(`/${id}`)) return true;
     return false;
   });
 }
@@ -465,7 +471,97 @@ function applyBuilderInclusion(lines) {
 }
 
 /**
- * Expande PF anidados incluidos con su configuración por defecto (hojas nested:id).
+ * Embebe líneas del hijo en el modal padre (jerarquía tipo índice):
+ * nested:{outerId} = capítulo PF opción; nested:{outerId}/{innerId} = subcapítulo.
+ * Sin radios internos; un solo sort por bloque.
+ */
+function embedChildLinesForParentDisplay(childLines, outerLine, parentCodigo, parentDesc, groupSort) {
+  const outerId = outerLine.catalogItemId;
+  const selectedInnerPfs = (childLines || []).filter(
+    (c) =>
+      c &&
+      c.isNestedKit === true &&
+      c.included !== false &&
+      (c.nestedBlockStub === true || c.nestedConfigured === true)
+  );
+  const sortByKey = new Map();
+  let nextSort = Math.round(((Number(groupSort) || 0) + 0.01) * 10000) / 10000;
+  const sortFor = (key) => {
+    if (!sortByKey.has(key)) {
+      sortByKey.set(key, nextSort);
+      nextSort = Math.round((nextSort + 0.01) * 10000) / 10000;
+    }
+    return sortByKey.get(key);
+  };
+  const out = [];
+
+  for (const cl of childLines || []) {
+    if (!cl || cl.included === false) continue;
+    if (cl.isNestedKit) continue;
+
+    const gKey = String(cl.componentGroupKey || '');
+    let nestId = null;
+    let nestCodigo = parentCodigo;
+    let nestDesc = parentDesc;
+
+    if (gKey.startsWith('nested:')) {
+      const rest = gKey.slice('nested:'.length);
+      nestId = cl.nestedParentId || (rest.includes('/') ? rest.split('/')[1] : rest);
+      nestCodigo = cl.nestedParentCodigo || nestCodigo;
+      nestDesc = cl.nestedParentDescripcion || nestDesc;
+    } else if (cl.nestedParentId) {
+      nestId = cl.nestedParentId;
+      nestCodigo = cl.nestedParentCodigo || nestCodigo;
+      nestDesc = cl.nestedParentDescripcion || nestDesc;
+    } else if (cl.depRole === 'OPTION' && cl.optionGroupKey) {
+      const inner = selectedInnerPfs.find((p) => p.optionGroupKey !== cl.optionGroupKey);
+      nestId = inner?.catalogItemId || outerId;
+      nestCodigo = inner?.codigo || parentCodigo;
+      nestDesc = inner?.descripcion || parentDesc;
+    } else {
+      nestId = outerId;
+      nestCodigo = parentCodigo;
+      nestDesc = parentDesc;
+    }
+
+    const isDeeper = nestId && nestId !== outerId;
+    const nestKey = isDeeper ? `nested:${outerId}/${nestId}` : `nested:${outerId}`;
+    const nestLabel = isDeeper
+      ? `Anidado — ${parentCodigo || 'PF'} › ${nestCodigo || 'PF'}${
+          nestDesc ? ` — ${nestDesc}` : ''
+        }`
+      : nestCodigo && nestDesc
+        ? `Anidado — ${nestCodigo} — ${nestDesc}`
+        : `Anidado — ${nestCodigo || nestDesc || 'PF'}`;
+
+    out.push({
+      ...cl,
+      depRole: 'FIXED',
+      optionGroupKey: null,
+      optionGroupLabel: null,
+      isNestedKit: false,
+      nestedConfigured: true,
+      nestedBlockStub: false,
+      nestedDefault: cl.nestedDefault === true || cl.fromDefault === true,
+      nestedRootParentId: outerId,
+      nestedRootParentCodigo: parentCodigo || null,
+      nestedRootParentDescripcion: parentDesc || null,
+      nestedParentOptionGroupKey: outerLine.optionGroupKey || null,
+      nestedParentId: nestId,
+      nestedParentCodigo: nestCodigo || null,
+      nestedParentDescripcion: nestDesc || null,
+      componentGroupKey: nestKey,
+      componentGroupLabel: nestLabel,
+      componentGroupSort: sortFor(nestKey),
+      nestedDepth: isDeeper ? 2 : 1,
+    });
+  }
+  return out;
+}
+
+/**
+ * Expande PF anidados incluidos: radio solo del nivel actual; el detalle
+ * interno va en bloques Anidado (locked) y se edita con «Cambiar».
  */
 async function expandIncludedNestedDefaults(lines, qtyMain, client, opts = {}) {
   const market = normalizeMarket(opts.market);
@@ -481,69 +577,83 @@ async function expandIncludedNestedDefaults(lines, qtyMain, client, opts = {}) {
       out.push(line);
       continue;
     }
+    // Stub de opción ya expandido (p.ej. edición de presupuesto): no volver a embeber
+    if (line.nestedBlockStub === true && line.nestedConfigured === true) {
+      out.push(line);
+      continue;
+    }
+    const alreadyHasLeaves = lines.some((l) => {
+      if (l === line || l.included === false) return false;
+      const g = String(l.componentGroupKey || '');
+      if (!g.startsWith('nested:')) return false;
+      return (
+        l.nestedRootParentId === line.catalogItemId ||
+        l.nestedParentId === line.catalogItemId ||
+        g === `nested:${line.catalogItemId}` ||
+        g.startsWith(`nested:${line.catalogItemId}/`)
+      );
+    });
+    if (alreadyHasLeaves) {
+      out.push({
+        ...line,
+        nestedConfigured: true,
+        nestedBlockStub: line.depRole === 'OPTION',
+      });
+      continue;
+    }
 
-    let tree;
+    const childItem = await fetchItemWithCategory(line.catalogItemId, client);
+    const parentCodigo = line.codigo || childItem?.codigo || '';
+    const parentDesc = line.descripcion || childItem?.descripcion || '';
+    groupSortBase += 1;
+    const groupSort = Number(line.componentGroupSort) || groupSortBase;
+    const isOptionNested = line.depRole === 'OPTION' && line.optionGroupKey;
+
+    let childLines = [];
     try {
-      tree = await loadDepsTree(line.catalogItemId, client, { maxDepth: maxDepth - depth - 1, market });
+      const childTpl = await resolveKitTemplate(line.catalogItemId, Number(line.qty) || 1, client, {
+        market,
+        expandNestedDefaults: depth + 1 < maxDepth,
+        expandInstallForms: true,
+        _nestDepth: depth + 1,
+        _maxNestDepth: maxDepth,
+      });
+      childLines = childTpl?.lines || [];
     } catch {
       out.push({ ...line, nestedConfigured: false });
       continue;
     }
 
-    const childItem = await fetchItemWithCategory(line.catalogItemId, client);
-    const childMode = kitConfigModeOf(childItem);
-    const leaves = expandDefaultLeaves(tree, childMode, {
-      market,
-      maxDepth: maxDepth - depth - 1,
-      parentKitId: line.catalogItemId,
-      qtyScale: Number(line.qty) || 1,
-    });
-
-    if (!leaves.length) {
+    if (!childLines.length) {
       out.push({ ...line, nestedConfigured: false });
       continue;
     }
 
-    groupSortBase += 1;
-    const groupKey = `nested:${line.catalogItemId}`;
-    const parentCodigo = line.codigo || childItem?.codigo || '';
-    const parentDesc = line.descripcion || childItem?.descripcion || '';
-    const groupLabel =
-      parentCodigo && parentDesc
-        ? `Anidado — ${parentCodigo} — ${parentDesc}`
-        : `Anidado — ${parentCodigo || parentDesc || 'PF'}`;
-    const groupSort = Number(line.componentGroupSort) || groupSortBase;
-
-    for (const leaf of leaves) {
+    // Opción del nivel actual: radio PF (el contenido se ve como Anidado).
+    if (isOptionNested) {
       out.push({
-        catalogItemId: leaf.catalogItemId,
-        codigo: leaf.codigo,
-        descripcion: leaf.descripcion,
-        unidad: leaf.unidad,
-        tipo: leaf.tipo,
-        unitPrice: Number(leaf.unitPrice) || 0,
-        qty: Number(leaf.qty) || 1,
-        qtyPerMain: Number(leaf.qty) / qtyMain || Number(leaf.qty) || 1,
+        ...line,
+        unitPrice: 0,
         included: true,
-        fromTemplate: true,
-        fromDefault: true,
-        nestedDefault: true,
-        depRole: line.depRole || 'OPTION',
-        optionGroupKey: line.optionGroupKey || null,
-        optionGroupLabel: line.optionGroupLabel || null,
-        isNestedKit: false,
+        isNestedKit: true,
         nestedConfigured: true,
-        nestedParentId: line.catalogItemId,
-        nestedParentCodigo: parentCodigo || null,
-        nestedParentDescripcion: parentDesc || null,
-        installFormsEnabled: leaf.installFormsEnabled === true,
-        installFormId: leaf.installFormId || leaf.childInstallFormId || null,
-        childInstallFormId: leaf.childInstallFormId || leaf.installFormId || null,
-        componentGroupKey: groupKey,
-        componentGroupLabel: groupLabel,
-        componentGroupSort: groupSort,
+        nestedBlockStub: true,
+        nestedDefault: true,
       });
     }
+
+    const embedded = embedChildLinesForParentDisplay(
+      childLines,
+      line,
+      parentCodigo,
+      parentDesc,
+      groupSort
+    );
+    if (!embedded.length && !isOptionNested) {
+      out.push({ ...line, nestedConfigured: false });
+      continue;
+    }
+    out.push(...embedded);
   }
 
   return out;
@@ -721,12 +831,14 @@ async function resolveKitTemplate(catalogItemId, rootQty = 1, client = null, opt
   }
 
   let finalLines = lines;
-  const doExpand = opts.expandNestedDefaults !== false;
+  const nestDepth = Number(opts._nestDepth) || 0;
+  const nestMax = opts._maxNestDepth != null ? Number(opts._maxNestDepth) : MAX_NEST_DEPTH;
+  const doExpand = opts.expandNestedDefaults !== false && nestDepth < nestMax;
   if (doExpand) {
     finalLines = await expandIncludedNestedDefaults(lines, qtyMain, client, {
       market,
-      maxDepth: MAX_NEST_DEPTH,
-      depth: 0,
+      maxDepth: nestMax,
+      depth: nestDepth,
     });
   }
   if (opts.expandInstallForms !== false) {
