@@ -125,9 +125,9 @@ function resolveCommercialModules(userRow, financeParams) {
   const explicit = hasExplicitFinanceModuleFlags(userRow);
   return {
     m1: allowed.m1 && (explicit ? true : fp.commercialShowM1 === true),
-    cp: allowed.cp && fp.commercialShowCp === true && fp.enableCp !== false,
-    lp: allowed.lp && fp.commercialShowLp === true && fp.enableLp !== false,
-    est: allowed.est && fp.commercialShowEst === true && fp.enableEst !== false,
+    cp: allowed.cp && fp.commercialShowCp === true && fp.enableCp === true,
+    lp: allowed.lp && fp.commercialShowLp === true && fp.enableLp === true,
+    est: allowed.est && fp.commercialShowEst === true && fp.enableEst === true,
   };
 }
 

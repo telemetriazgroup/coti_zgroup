@@ -161,6 +161,7 @@ export function ProjectBudgetPage() {
   const [telemetryModalOpen, setTelemetryModalOpen] = useState(false);
   const [telemetryBusy, setTelemetryBusy] = useState(false);
   const financeTcPersistRef = useRef('');
+  const persistFinanceForExportRef = useRef(async () => {});
   const commercialAllowed = useMemo(
     () => (isCommercial ? resolveCommercialAllowedModules(user) : null),
     [isCommercial, user]
@@ -287,6 +288,7 @@ export function ProjectBudgetPage() {
           }
           return;
         }
+        await persistFinanceForExportRef.current();
         const html = await getText(
           `/api/export/pdf/preview-html?projectId=${encodeURIComponent(projectId)}&kind=${encodeURIComponent(
             pdfPreviewKind
@@ -466,6 +468,21 @@ export function ProjectBudgetPage() {
   const financeDirty = Boolean(
     project && canWrite && showFinancePanel && financeTcPersistRef.current && financeSig !== financeTcPersistRef.current
   );
+
+  const persistFinanceForExport = useCallback(async () => {
+    if (!projectId || !project || !canWrite || !showFinancePanel || !financeDirty) return;
+    const tcVal = project.tc != null ? Number(project.tc) : 3.75;
+    const data = await api.put(`/api/projects/${projectId}`, {
+      financeParams: mergeFinanceParams(financeParams),
+      tc: tcVal,
+    });
+    const next = mergeFinanceParams(data.financeParams);
+    const nextTc = data.tc != null ? Number(data.tc) : tcVal;
+    financeTcPersistRef.current = `${JSON.stringify(next)}|${nextTc}`;
+    setProject((prev) => (prev ? { ...prev, financeParams: data.financeParams, tc: nextTc } : prev));
+    setFinanceParams(next);
+  }, [canWrite, financeDirty, financeParams, project, projectId, showFinancePanel]);
+  persistFinanceForExportRef.current = persistFinanceForExport;
 
   const saveFinanceModule = useCallback(async () => {
     if (!projectId || !project || financeSaving) return;
@@ -1013,6 +1030,7 @@ export function ProjectBudgetPage() {
     setPdfMsg(null);
     setErr(null);
     try {
+      await persistFinanceForExport();
       const data = await api.post('/api/export/pdf', { projectId, kind: pdfKind });
       const jobId = data.jobId;
       const poll = async () => {

@@ -24,9 +24,9 @@ export const LP_VARIANT_PARAM_KEYS = [
 export const DEFAULT_FINANCE_PARAMS = {
   adjType: 'margin',
   adjPct: 0,
-  enableCp: true,
-  enableLp: true,
-  enableEst: true,
+  enableCp: false,
+  enableLp: false,
+  enableEst: false,
   cpPlazo: 6,
   cpVida: 60,
   cpOp: 5,
@@ -283,7 +283,7 @@ export function computeFinance(input) {
   const cpConsumiblesDiluidos = cpConsRec * cpPlazo;
 
   const m2 = {
-    enabled: p.enableCp !== false,
+    enabled: p.enableCp === true,
     cpPlazo,
     cpVida,
     cpOp,
@@ -364,7 +364,7 @@ export function computeFinance(input) {
   );
 
   const m3 = {
-    enabled: p.enableLp !== false,
+    enabled: p.enableLp === true,
     lpNPrestamo,
     lpNContrato,
     lpVida,
@@ -534,9 +534,9 @@ export function computeFinance(input) {
     const inF2 = m > lpNPrestamo && m <= lpNContrato;
     const inCp = m <= cpPlazo;
     let utilMes = 0;
-    if (p.enableLp !== false && m <= lpNContrato) {
+    if (p.enableLp === true && m <= lpNContrato) {
       utilMes = inF1 ? lpGanF1 : inF2 ? lpGanF2 : 0;
-    } else if (p.enableCp !== false && inCp) {
+    } else if (p.enableCp === true && inCp) {
       utilMes = cpGanancia;
     }
     cumUtilCurve += utilMes;
@@ -548,7 +548,7 @@ export function computeFinance(input) {
   const reglaDeOroOk = Math.abs(reglaDeOroActual - reglaDeOroExpected) <= 1;
 
   const m4 = {
-    enabled: p.enableEst !== false,
+    enabled: p.enableEst === true,
     estOp,
     estSb,
     estSeguroPct: estSeg,

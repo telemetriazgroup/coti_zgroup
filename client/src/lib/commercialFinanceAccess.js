@@ -52,8 +52,8 @@ export function resolveCommercialModules(user, financeParams) {
   const explicit = hasExplicitFinanceModuleFlags(user);
   return {
     m1: allowed.m1 && (explicit ? true : !!fp.commercialShowM1),
-    cp: allowed.cp && !!fp.commercialShowCp && fp.enableCp !== false,
-    lp: allowed.lp && !!fp.commercialShowLp && fp.enableLp !== false,
-    est: allowed.est && !!fp.commercialShowEst && fp.enableEst !== false,
+    cp: allowed.cp && !!fp.commercialShowCp && fp.enableCp === true,
+    lp: allowed.lp && !!fp.commercialShowLp && fp.enableLp === true,
+    est: allowed.est && !!fp.commercialShowEst && fp.enableEst === true,
   };
 }

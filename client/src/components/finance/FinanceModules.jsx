@@ -447,7 +447,7 @@ export function FinanceModules({
                   <CommercialToggle
                     moduleKey="cp"
                     label="Incluir corto plazo"
-                    enabled={p.enableCp !== false}
+                    enabled={p.enableCp === true}
                     title="Incluir renta y plazo de corto plazo en el PDF del cliente"
                   />
                 </div>
@@ -457,7 +457,7 @@ export function FinanceModules({
                   <CommercialToggle
                     moduleKey="lp"
                     label="Incluir largo plazo"
-                    enabled={p.enableLp !== false}
+                    enabled={p.enableLp === true}
                     title="Incluir cuotas y plazos de largo plazo en el PDF del cliente"
                   />
                 </div>
@@ -467,7 +467,7 @@ export function FinanceModules({
                   <CommercialToggle
                     moduleKey="est"
                     label="Incluir estacionalidad"
-                    enabled={p.enableEst !== false}
+                    enabled={p.enableEst === true}
                     title="Incluir ingreso anual y calendario de estacionalidad en el PDF del cliente"
                   />
                 </div>
@@ -629,7 +629,7 @@ export function FinanceModules({
             <label className="fin-check">
               <input
                 type="checkbox"
-                checked={p.enableCp !== false}
+                checked={p.enableCp === true}
                 disabled={hideSensitive || paramLocked('enableCp')}
                 onChange={(e) => {
                   const on = e.target.checked;
@@ -638,13 +638,13 @@ export function FinanceModules({
               />
               Corto plazo (CP)
             </label>
-            <CommercialToggle moduleKey="cp" label="Vista comercial CP" enabled={p.enableCp !== false} />
+            <CommercialToggle moduleKey="cp" label="Vista comercial CP" enabled={p.enableCp === true} />
           </div>
           <div className="fin-toggle-row">
             <label className="fin-check">
               <input
                 type="checkbox"
-                checked={p.enableLp !== false}
+                checked={p.enableLp === true}
                 disabled={hideSensitive || paramLocked('enableLp')}
                 onChange={(e) => {
                   const on = e.target.checked;
@@ -653,13 +653,13 @@ export function FinanceModules({
               />
               Largo plazo (LP)
             </label>
-            <CommercialToggle moduleKey="lp" label="Vista comercial LP" enabled={p.enableLp !== false} />
+            <CommercialToggle moduleKey="lp" label="Vista comercial LP" enabled={p.enableLp === true} />
           </div>
           <div className="fin-toggle-row">
             <label className="fin-check">
               <input
                 type="checkbox"
-                checked={p.enableEst !== false}
+                checked={p.enableEst === true}
                 disabled={hideSensitive || paramLocked('enableEst')}
                 onChange={(e) => {
                   const on = e.target.checked;
@@ -668,7 +668,7 @@ export function FinanceModules({
               />
               Estacionalidad
             </label>
-            <CommercialToggle moduleKey="est" label="Vista comercial est." enabled={p.enableEst !== false} />
+            <CommercialToggle moduleKey="est" label="Vista comercial est." enabled={p.enableEst === true} />
           </div>
         </div>
       </div>
@@ -722,12 +722,12 @@ export function FinanceModules({
         tone="amber"
         title="CORTO PLAZO"
         titleExtra="CAPITAL PROPIO"
-        headerRight={p.enableCp === false ? '—' : `${fmt(m2.rentaCliente)}/mes`}
+        headerRight={p.enableCp === true ? `${fmt(m2.rentaCliente)}/mes` : '—'}
         open={open.m2}
         onToggle={toggle}
-        disabled={p.enableCp === false}
+        disabled={p.enableCp !== true}
       >
-        {p.enableCp !== false && (
+        {p.enableCp === true && (
           <>
             {!hideSensitive && (
               <div className={`fin-grid ${canEditFullParams ? 'fin-grid--3' : 'fin-grid--2'}`}>
@@ -881,12 +881,12 @@ export function FinanceModules({
         tone="green"
         title="LARGO PLAZO"
         titleExtra="BANCO + COST-PLUS"
-        headerRight={p.enableLp === false ? '—' : `${fmt(m3.lpRentaF1)}/m F1`}
+        headerRight={p.enableLp === true ? `${fmt(m3.lpRentaF1)}/m F1` : '—'}
         open={open.m3}
         onToggle={toggle}
-        disabled={p.enableLp === false}
+        disabled={p.enableLp !== true}
       >
-        {p.enableLp !== false && (
+        {p.enableLp === true && (
           <>
             {hideSensitive && (
               <p className="mono" style={{ marginBottom: 8 }}>
@@ -1227,12 +1227,12 @@ export function FinanceModules({
         tone="violet"
         title="ESTACIONALIDAD"
         titleExtra="AGRO / STANDBY"
-        headerRight={p.enableEst === false ? '—' : `${fmt(m4.estIngTotalYear)}/año`}
+        headerRight={p.enableEst === true ? `${fmt(m4.estIngTotalYear)}/año` : '—'}
         open={open.m4}
         onToggle={toggle}
-        disabled={p.enableEst === false}
+        disabled={p.enableEst !== true}
       >
-        {p.enableEst !== false && (
+        {p.enableEst === true && (
           <>
             {hideSensitive && (
               <p className="mono" style={{ marginBottom: 8 }}>

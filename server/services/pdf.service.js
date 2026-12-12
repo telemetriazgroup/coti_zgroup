@@ -200,13 +200,13 @@ function buildRentalMonthsSection(mergedParams, fin) {
   const { m2, m3 } = fin;
   const p = mergedParams;
   const rows = [];
-  if (p.enableCp !== false && m2.enabled !== false) {
+  if (p.enableCp === true && m2.enabled !== false) {
     const totalCp = m2.cpPlazo * m2.rentaCliente;
     rows.push(
       `<tr><td>Corto plazo (CP)</td><td class="num">${m2.cpPlazo}</td><td class="num">${fmtUsd(m2.rentaCliente)}</td><td class="num">${fmtUsd(totalCp)}</td></tr>`
     );
   }
-  if (p.enableLp !== false && m3.enabled !== false) {
+  if (p.enableLp === true && m3.enabled !== false) {
     const totalF1 = m3.lpNPrestamo * m3.lpRentaF1;
     const totalF2 = m3.lpNF2 * m3.lpRentaF2;
     rows.push(
@@ -309,7 +309,7 @@ function pdfLargoPlazoSecTitle(numCircled, title) {
  */
 function buildGerenciaLargoPlazoV12(fin, mergedParams) {
   const rp = mergedParams || {};
-  if (rp.enableLp === false) return '';
+  if (rp.enableLp !== true) return '';
   const { m1, m3 } = fin;
   if (!m3 || m3.enabled === false) return '';
 
@@ -435,9 +435,15 @@ function buildClienteModalidadesSection(fin, mergedParams, commercialModules = n
   const filtered = commercialModules != null;
 
   const showM1 = filtered ? commercialModules.m1 : true;
-  const showCp = filtered ? commercialModules.cp : rp.enableCp !== false && m2.enabled !== false;
-  const showLp = filtered ? commercialModules.lp : rp.enableLp !== false && m3.enabled !== false;
-  const showEst = filtered ? commercialModules.est : rp.enableEst !== false && m4.enabled !== false;
+  const showCp = filtered
+    ? commercialModules.cp === true && rp.enableCp === true
+    : rp.enableCp === true && m2.enabled !== false;
+  const showLp = filtered
+    ? commercialModules.lp === true && rp.enableLp === true
+    : rp.enableLp === true && m3.enabled !== false;
+  const showEst = filtered
+    ? commercialModules.est === true && rp.enableEst === true
+    : rp.enableEst === true && m4.enabled !== false;
 
   if (showM1) {
     rows.push(`<tr>
@@ -545,22 +551,23 @@ function pdfV12NumSec(n, t) {
   return pdfLargoPlazoSecTitle(n, t);
 }
 
-function buildGerenciaResumenKpis(fin, totals, items) {
+function buildGerenciaResumenKpis(fin, totals, items, mergedParams) {
   const { m1, m2, m3 } = fin;
+  const rp = mergedParams || {};
   const nAct = chargedLinesByTipo(items).activos.length;
   const labAdj = m1.adjType === 'margin' ? `+ Margen` : '− Descuento';
-  const subCp = m2.enabled ? `Contrato: ${m2.cpPlazo}m · capital propio` : '—';
-  const subLp =
-    m3.enabled && m3
-      ? `Banco: ${m3.lpNPrestamo}m · contrato: ${m3.lpNContrato}m total`
-      : '—';
+  const showCp = rp.enableCp === true && m2.enabled;
+  const showLp = rp.enableLp === true && m3.enabled;
+  const subCp = showCp ? `Contrato: ${m2.cpPlazo}m · capital propio` : '';
+  const subLp = showLp ? `Banco: ${m3.lpNPrestamo}m · contrato: ${m3.lpNContrato}m total` : '';
   return `<div class="pdf-exec-hdr">Resumen ejecutivo</div>
   <div class="pdf-exec-kpis">
     ${pdfV12Kpi('Base de activos', fmtUsd(totals.activos), nAct + ' ítem(s) activos')}
     ${pdfV12Kpi('Total lista (base)', fmtUsd(totals.lista), '')}
     ${pdfV12Kpi(`${labAdj} ${fmtPct1(m1.adjPct)}`, fmtUsd(m1.ventaTotal), '')}
-    ${pdfV12Kpi('Renta corto plazo', m2.enabled ? fmtUsd(m2.rentaCliente) + '/mes' : '—', subCp)}
-    ${pdfV12Kpi('Renta largo plazo F1', m3.enabled ? fmtUsd(m3.lpRentaF1) + '/mes' : '—', subLp)}
+    ${pdfV12Kpi('Precio de venta', fmtUsd(m1.ventaTotal), 'Venta directa')}
+    ${showCp ? pdfV12Kpi('Renta corto plazo', fmtUsd(m2.rentaCliente) + '/mes', subCp) : ''}
+    ${showLp ? pdfV12Kpi('Renta largo plazo F1', fmtUsd(m3.lpRentaF1) + '/mes', subLp) : ''}
   </div>`;
 }
 
@@ -730,9 +737,8 @@ function buildGerenciaPartidasBloque(items, m1) {
 
 function buildGerenciaCortoPlazoBloque(fin, mergedParams) {
   const { m1, m2 } = fin;
-  if (mergedParams.enableCp === false || !m2.enabled) {
-    return `${pdfV12NumSec('①', 'CORTO PLAZO — Capital propio ZGROUP')}
-    <p class="muted" style="margin:8px 0">Módulo desactivado o no aplicable en parámetros.</p>`;
+  if (mergedParams.enableCp !== true || !m2.enabled) {
+    return '';
   }
   const vt = m1.ventaTotal;
   const merma = m2.mermaMonthly;
@@ -877,8 +883,7 @@ function buildGerenciaEst5yBloque(fin) {
 function buildGerenciaEstacionalidadBloque(fin) {
   const { m3, m4 } = fin;
   if (!m4.enabled) {
-    return `${pdfV12NumSec('③', 'MÓDULO ESTACIONALIDAD — agro / standby')}
-    <p class="muted">Módulo desactivado en parámetros.</p>`;
+    return '';
   }
   const p = m4;
   return `${pdfV12NumSec('③', 'MÓDULO ESTACIONALIDAD — agro / standby')}
@@ -1033,9 +1038,16 @@ function buildHtmlGerencia(payload) {
   const rp = mergedParams || {};
   const { m1, m3, m4 } = fin;
   const igvHtml = igvBlock(m1.ventaTotal, rp.pdfIncludeIgv === true);
-  const lpBlo = rp.enableLp !== false && m3.enabled ? buildGerenciaLargoPlazoV12(fin, rp) : '';
+  const cpBlo = rp.enableCp === true ? buildGerenciaCortoPlazoBloque(fin, rp) : '';
+  const lpBlo = rp.enableLp === true && m3.enabled ? buildGerenciaLargoPlazoV12(fin, rp) : '';
+  const estBlo = rp.enableEst === true ? buildGerenciaEstacionalidadBloque(fin) : '';
   const est5yHtml =
-    m4.fiveYearRows && m4.fiveYearRows.length ? buildGerenciaEst5yBloque(fin) : '';
+    rp.enableEst === true && m4.fiveYearRows && m4.fiveYearRows.length
+      ? buildGerenciaEst5yBloque(fin)
+      : '';
+  const m5Blo =
+    rp.enableCp === true || rp.enableLp === true ? buildGerenciaPanelM5Bloque(fin) : '';
+  const rentalHtml = buildRentalMonthsSection(rp, fin);
   return `<!DOCTYPE html>
 <html><head><meta charset="utf-8"/><title>Informe gerencial</title><style>${baseStyles()}</style></head><body>
 <div style="font-size:9.5pt;color:#1a202c;max-width:100%">
@@ -1044,29 +1056,16 @@ function buildHtmlGerencia(payload) {
     new Date().toLocaleString('es-PE')
   )} · motor <code>shared/finance-engine.js</code></p>
   <div class="pdf-ger-sec">
-    ${buildGerenciaResumenKpis(fin, totals, items)}
+    ${buildGerenciaResumenKpis(fin, totals, items, rp)}
     ${buildGerenciaPartidasBloque(items, m1)}
     ${igvHtml}
+    ${rentalHtml}
   </div>
-  <div class="pdf-ger-sec pdf-ger-sec--break">
-    ${buildGerenciaCortoPlazoBloque(fin, rp)}
-  </div>
-  ${
-    lpBlo
-      ? `<div class="pdf-ger-sec pdf-ger-sec--break">${lpBlo}</div>`
-      : ''
-  }
-  <div class="pdf-ger-sec pdf-ger-sec--break">
-    ${buildGerenciaEstacionalidadBloque(fin)}
-  </div>
-  ${
-    est5yHtml
-      ? `<div class="pdf-ger-sec pdf-ger-sec--break">${est5yHtml}</div>`
-      : ''
-  }
-  <div class="pdf-ger-sec pdf-ger-sec--break">
-    ${buildGerenciaPanelM5Bloque(fin)}
-  </div>
+  ${cpBlo ? `<div class="pdf-ger-sec pdf-ger-sec--break">${cpBlo}</div>` : ''}
+  ${lpBlo ? `<div class="pdf-ger-sec pdf-ger-sec--break">${lpBlo}</div>` : ''}
+  ${estBlo ? `<div class="pdf-ger-sec pdf-ger-sec--break">${estBlo}</div>` : ''}
+  ${est5yHtml ? `<div class="pdf-ger-sec pdf-ger-sec--break">${est5yHtml}</div>` : ''}
+  ${m5Blo ? `<div class="pdf-ger-sec pdf-ger-sec--break">${m5Blo}</div>` : ''}
   <p class="muted" style="margin-top:12px">Presentación alineada a <code>zgroup-cotizaciones-v12-final-12.html</code> (imprimirPDF); cifras del motor M1–M5 (LP Cost-Plus v12, TEA banco, margen %).</p>
   ${footerBlock(rp)}
 </div>
