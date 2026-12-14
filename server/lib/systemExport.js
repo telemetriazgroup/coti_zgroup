@@ -23,6 +23,7 @@ async function wipeOperationalKeepingSuperuser(client) {
   await deleteFrom(client, `DELETE FROM project_shares`);
   await deleteFrom(client, `DELETE FROM project_budget_revisions`);
   await deleteFrom(client, `DELETE FROM project_budget_snapshots`);
+  await deleteFrom(client, `DELETE FROM project_contract_conditions`);
   await deleteFrom(client, `DELETE FROM project_htmls`);
   await deleteFrom(client, `DELETE FROM project_quotes`);
   await deleteFrom(client, `DELETE FROM project_svgs`);

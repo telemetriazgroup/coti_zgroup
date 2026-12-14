@@ -4117,6 +4117,77 @@ select.form-input {
 }
 
 /* ─── Searchable select (combobox) ─── */
+.conditions-list {
+  display: grid;
+  gap: 12px;
+}
+.conditions-card {
+  padding: 14px;
+}
+.conditions-card--archived {
+  opacity: 0.72;
+}
+.conditions-card__lines {
+  margin: 6px 0 0 18px;
+  padding: 0;
+}
+.conditions-editor {
+  display: grid;
+  gap: 10px;
+}
+.conditions-editor__block {
+  border: 1px solid var(--border-dim);
+  border-radius: 6px;
+  padding: 10px;
+  display: grid;
+  gap: 8px;
+}
+.conditions-editor__line {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.conditions-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0;
+}
+.conditions-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--border-dim);
+  border-radius: 999px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+.conditions-chip__x {
+  background: none;
+  border: 0;
+  color: var(--red);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+}
+.conditions-picker {
+  position: relative;
+  max-width: 640px;
+}
+.conditions-preview {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-dim);
+}
+.conditions-preview__sec {
+  margin-top: 6px;
+  color: var(--cyan);
+  font-size: 12px;
+}
+.conditions-preview ul {
+  margin: 4px 0 0 18px;
+}
+
 .searchable-select {
   position: relative;
   width: 100%;

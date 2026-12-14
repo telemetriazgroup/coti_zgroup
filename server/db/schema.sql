@@ -728,6 +728,33 @@ CREATE TABLE project_quotes (
 CREATE INDEX idx_project_quotes_project_id ON project_quotes(project_id);
 CREATE INDEX idx_project_quotes_is_current ON project_quotes(is_current);
 
+-- ─── CONTRACT CONDITIONS ───────────────────────────────────────
+
+CREATE TABLE contract_conditions (
+  id          UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  code        VARCHAR(80) UNIQUE NOT NULL,
+  title       VARCHAR(300) NOT NULL,
+  blocks      JSONB NOT NULL DEFAULT '[]'::jsonb,
+  sort_order  INTEGER NOT NULL DEFAULT 0,
+  archived_at TIMESTAMPTZ,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_contract_conditions_archived ON contract_conditions(archived_at);
+CREATE INDEX idx_contract_conditions_sort ON contract_conditions(sort_order, title);
+
+CREATE TABLE project_contract_conditions (
+  project_id    UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  condition_id  UUID NOT NULL REFERENCES contract_conditions(id) ON DELETE RESTRICT,
+  sort_order    INTEGER NOT NULL DEFAULT 0,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (project_id, condition_id)
+);
+
+CREATE INDEX idx_project_contract_conditions_project
+  ON project_contract_conditions(project_id, sort_order);
+
 -- ─── PROJECT BUDGET SNAPSHOTS ──────────────────────────────────
 
 CREATE TABLE project_budget_snapshots (

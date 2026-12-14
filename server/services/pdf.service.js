@@ -104,8 +104,18 @@ async function loadExportPayload(projectId) {
     params,
   });
 
+  const { rows: contractConditions } = await pool.query(
+    `SELECT c.title, c.blocks
+     FROM project_contract_conditions pc
+     JOIN contract_conditions c ON c.id = pc.condition_id
+     WHERE pc.project_id = $1
+     ORDER BY pc.sort_order ASC, c.title ASC`,
+    [projectId]
+  );
+
   return {
     project: pr[0],
+    contractConditions,
     items,
     totals: {
       activos,
@@ -416,6 +426,27 @@ function buildGerenciaLargoPlazoV12(fin, mergedParams) {
       <div style="color:#fff;font-family:monospace;font-weight:600">${esc(m3.lpPEDisplay || String(m3.lpPE))}</div></div>
   </div>
 </div>`;
+}
+
+function contractConditionsHtml(conditions) {
+  if (!conditions || !conditions.length) return '';
+  const body = conditions
+    .map((condition) => {
+      const blocks = Array.isArray(condition.blocks) ? condition.blocks : [];
+      const inner = blocks
+        .map((block) => {
+          const title = block.title ? `<h4 style="margin:8px 0 4px;font-size:11px">${esc(block.title)}</h4>` : '';
+          const lines = Array.isArray(block.lines) ? block.lines : [];
+          const list = lines.length
+            ? `<ul style="margin:0 0 6px 18px;padding:0">${lines.map((line) => `<li>${esc(line)}</li>`).join('')}</ul>`
+            : '';
+          return `${title}${list}`;
+        })
+        .join('');
+      return `<section style="margin:0 0 12px"><h3 style="margin:10px 0 4px;font-size:12px">${esc(condition.title)}</h3>${inner}</section>`;
+    })
+    .join('');
+  return `<div class="pdf-contract-conditions" style="margin-top:18px"><h2>Condiciones del contrato</h2>${body}</div>`;
 }
 
 function footerBlock(mergedParams) {
@@ -1067,6 +1098,7 @@ function buildHtmlGerencia(payload) {
   ${est5yHtml ? `<div class="pdf-ger-sec pdf-ger-sec--break">${est5yHtml}</div>` : ''}
   ${m5Blo ? `<div class="pdf-ger-sec pdf-ger-sec--break">${m5Blo}</div>` : ''}
   <p class="muted" style="margin-top:12px">Presentación alineada a <code>zgroup-cotizaciones-v12-final-12.html</code> (imprimirPDF); cifras del motor M1–M5 (LP Cost-Plus v12, TEA banco, margen %).</p>
+  ${contractConditionsHtml(payload.contractConditions)}
   ${footerBlock(rp)}
 </div>
 </body></html>`;
@@ -1130,6 +1162,7 @@ function buildHtmlCliente(payload, options = {}) {
   ${modalidadesHtml}
 
   <p class="muted" style="margin-top:16px">Los importes son referenciales en USD. Los valores finales quedan sujetos al contrato y a la modalidad elegida. Este documento no incluye precios unitarios por partida ni información de costos internos.</p>
+  ${contractConditionsHtml(payload.contractConditions)}
   ${footerBlock(rp)}
 </body></html>`;
 }

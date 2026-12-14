@@ -28,6 +28,12 @@ async function start() {
     await initSchema();
     await runMigrations();
     try {
+      const { seedContractConditions } = require('./lib/contractConditionSeed');
+      await seedContractConditions(pool);
+    } catch (e) {
+      console.warn('[CONDITIONS] Seed:', e.message);
+    }
+    try {
       await storage.ensureBucket();
     } catch (e) {
       console.warn('[S3] Bucket MinIO:', e.message);

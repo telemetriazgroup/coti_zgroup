@@ -23,6 +23,8 @@ const ALLOWED_TABLES = [
   'project_svgs',
   'project_htmls',
   'project_quotes',
+  'contract_conditions',
+  'project_contract_conditions',
   'project_budget_snapshots',
   'project_budget_revisions',
   'project_audit_log',

@@ -8,6 +8,7 @@ import { Modal } from '../components/Modal';
 import { FinanceModules } from '../components/finance/FinanceModules';
 import { BudgetTelemetryModal } from '../components/BudgetTelemetryModal';
 import { ProjectWorkNav } from '../components/ProjectWorkNav';
+import { ContractConditionPicker } from '../components/ContractConditionPicker';
 import { computeFinance, mergeFinanceParams } from '@shared/finance-engine.js';
 import {
   hasExplicitFinanceModuleFlags,
@@ -2585,6 +2586,8 @@ export function ProjectBudgetPage() {
         }}
         onConfirm={(payload) => applyTelemetry(true, payload)}
       />
+
+      <ContractConditionPicker projectId={projectId} canEdit={canWrite && !viewerMode} />
 
       {canWrite && (
         <div className="panel budget-export-panel">

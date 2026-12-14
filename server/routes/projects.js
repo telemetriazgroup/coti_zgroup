@@ -496,6 +496,12 @@ router.post(
         );
       }
 
+      await client.query(
+        `INSERT INTO project_contract_conditions (project_id, condition_id, sort_order)
+         SELECT $1, condition_id, sort_order FROM project_contract_conditions WHERE project_id = $2`,
+        [newId, req.params.id]
+      );
+
       await client.query('COMMIT');
 
       const ip = getClientIp(req);
