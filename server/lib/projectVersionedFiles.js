@@ -80,6 +80,7 @@ function createVersionedFileRouter(opts) {
     auditDelete,
     notFoundMessage,
     inlineType,
+    uploadRoles = ['ADMIN', 'SEMIADMIN', 'COMERCIAL', 'SUPERUSER'],
   } = opts;
 
   const allowed = new Set(extensions);
@@ -124,7 +125,8 @@ function createVersionedFileRouter(opts) {
           count: cc[0].n,
           countVersions: rows.length,
           storageConfigured: storage.isStorageConfigured(),
-          canUpload: canWriteProject(req.user, project, project._shareCtx),
+          canUpload:
+            uploadRoles.includes(req.user.role) && canWriteProject(req.user, project, project._shareCtx),
           canSeeHistory: seeHistory,
         },
       });
@@ -146,7 +148,7 @@ function createVersionedFileRouter(opts) {
 
   router.post(
     `/:id/${route}`,
-    requireRole('ADMIN', 'SEMIADMIN', 'COMERCIAL', 'SUPERUSER'),
+    requireRole(...uploadRoles),
     runUpload,
     async (req, res) => {
       if (!storage.isStorageConfigured()) {
@@ -283,7 +285,7 @@ function createVersionedFileRouter(opts) {
 
   router.delete(
     `/:id/${route}/:fileId`,
-    requireRole('ADMIN', 'SEMIADMIN', 'COMERCIAL', 'SUPERUSER'),
+    requireRole(...uploadRoles),
     async (req, res) => {
       if (!storage.isStorageConfigured()) {
         return res.status(503).json({

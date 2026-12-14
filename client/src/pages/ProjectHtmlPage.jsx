@@ -21,6 +21,7 @@ export function ProjectHtmlPage() {
       deleteTitle="Eliminar archivo HTML"
       historyNote="Solo ves la versión actual del HTML. El historial de versiones está disponible para admin y semiadmin."
       changedEvent="zgroup:htmls-changed"
+      manageMode="adminOnly"
     />
   );
 }

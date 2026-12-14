@@ -20,4 +20,5 @@ module.exports = createVersionedFileRouter({
   auditUpload: 'HTML_UPLOAD',
   auditDelete: 'HTML_DELETE',
   notFoundMessage: 'HTML no encontrado',
+  uploadRoles: ['ADMIN', 'SUPERUSER'],
 });

@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api, getBlob, postFormDataWithProgress } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
-import { canWriteProjects, hasAdminPanelAccess } from '../lib/userRoles';
+import { canWriteProjects, hasAdminPanelAccess, isAdmin } from '../lib/userRoles';
 import { Modal } from './Modal';
 import { ProjectWorkNav } from './ProjectWorkNav';
 import { QuotationStatusFlow } from './QuotationStatusFlow';
@@ -42,10 +42,12 @@ export function ProjectVersionedFilesPage({
   deleteTitle,
   historyNote,
   changedEvent,
+  manageMode = 'projectWrite',
 }) {
   const { projectId } = useParams();
   const { user } = useAuth();
   const canWrite = canWriteProjects(user);
+  const canManageFiles = manageMode === 'adminOnly' ? isAdmin(user) : canWrite;
   const canSeeHistory = hasAdminPanelAccess(user);
   const viewerMode = user?.role === 'VIEWER';
 
@@ -137,7 +139,7 @@ export function ProjectVersionedFilesPage({
   }
 
   async function doUpload(fileList) {
-    if (!canWrite || !fileList?.length) return;
+    if (!canManageFiles || !fileList?.length) return;
     const incoming = Array.from(fileList);
     const accepted = incoming.filter((f) => namePattern.test(f.name || ''));
     if (accepted.length !== incoming.length) {
@@ -165,13 +167,13 @@ export function ProjectVersionedFilesPage({
   function onDrop(e) {
     e.preventDefault();
     setDragOver(false);
-    if (!canWrite) return;
+    if (!canManageFiles) return;
     const dropped = e.dataTransfer?.files;
     if (dropped?.length) doUpload(dropped);
   }
 
   async function removeFile(file) {
-    if (!canWrite) return;
+    if (!canManageFiles) return;
     setErr(null);
     try {
       await api.del(`/api/projects/${projectId}/${apiPath}/${file.id}`);
@@ -234,13 +236,13 @@ export function ProjectVersionedFilesPage({
         </div>
       )}
 
-      {canWrite && !storageConfigured && (
+      {canManageFiles && !storageConfigured && (
         <div className="banner banner--warn mono" style={{ marginBottom: 12 }}>
           Almacenamiento no configurado (S3_ENDPOINT). Contacte al administrador para habilitar cargas.
         </div>
       )}
 
-      {canWrite && storageConfigured && (
+      {canManageFiles && storageConfigured && (
         <div
           className={`plans-dropzone ${dragOver ? 'plans-dropzone--active' : ''}`}
           onDragOver={(e) => {
@@ -335,7 +337,7 @@ export function ProjectVersionedFilesPage({
                       <button type="button" className="btn-link mono" onClick={() => downloadFile(file)}>
                         Descargar
                       </button>
-                      {canWrite && (
+                      {canManageFiles && (
                         <button
                           type="button"
                           className="btn-link btn-link--danger mono"
