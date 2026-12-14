@@ -502,6 +502,12 @@ router.post(
         [newId, req.params.id]
       );
 
+      await client.query(
+        `INSERT INTO project_contract_terms (project_id, field_id, option_id, field_label, option_label)
+         SELECT $1, field_id, option_id, field_label, option_label FROM project_contract_terms WHERE project_id = $2`,
+        [newId, req.params.id]
+      );
+
       await client.query('COMMIT');
 
       const ip = getClientIp(req);

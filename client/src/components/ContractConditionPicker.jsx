@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../lib/api';
+import { ContractTermsButton } from './ContractTermsButton';
 
 export function ContractConditionPicker({ projectId, canEdit }) {
   const wrapRef = useRef(null);
@@ -80,8 +81,9 @@ export function ContractConditionPicker({ projectId, canEdit }) {
 
   return (
     <div className="panel budget-conditions-panel">
-      <div className="panel-hdr">
+      <div className="panel-hdr budget-conditions-head">
         <span className="panel-title">Condiciones del contrato</span>
+        <ContractTermsButton projectId={projectId} canEdit={canEdit} />
       </div>
       <p className="muted mono" style={{ fontSize: 12, lineHeight: 1.5 }}>
         Seleccione una o varias condiciones. Se agregan al final del PDF como condiciones del contrato.

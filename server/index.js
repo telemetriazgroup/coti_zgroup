@@ -34,6 +34,12 @@ async function start() {
       console.warn('[CONDITIONS] Seed:', e.message);
     }
     try {
+      const { seedContractTerms } = require('./lib/contractTermSeed');
+      await seedContractTerms(pool);
+    } catch (e) {
+      console.warn('[TERMS] Seed:', e.message);
+    }
+    try {
       await storage.ensureBucket();
     } catch (e) {
       console.warn('[S3] Bucket MinIO:', e.message);

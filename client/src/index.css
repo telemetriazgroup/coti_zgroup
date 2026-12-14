@@ -4187,6 +4187,44 @@ select.form-input {
 .conditions-preview ul {
   margin: 4px 0 0 18px;
 }
+.budget-conditions-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.budget-terms-block {
+  display: grid;
+  gap: 6px;
+  justify-items: end;
+}
+.terms-summary {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  text-align: right;
+}
+.terms-modal-form {
+  display: grid;
+  gap: 10px;
+}
+.terms-options {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+}
+.terms-option-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.terms-option-order {
+  max-width: 90px;
+}
 
 .searchable-select {
   position: relative;

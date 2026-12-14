@@ -113,9 +113,27 @@ async function loadExportPayload(projectId) {
     [projectId]
   );
 
+  let contractTerms = [];
+  try {
+    const terms = await pool.query(
+      `SELECT COALESCE(f.label, t.field_label) AS label,
+              COALESCE(o.label, t.option_label) AS value
+       FROM project_contract_terms t
+       JOIN contract_term_fields f ON f.id = t.field_id
+       JOIN contract_term_options o ON o.id = t.option_id
+       WHERE t.project_id = $1
+       ORDER BY f.sort_order ASC, f.label ASC`,
+      [projectId]
+    );
+    contractTerms = terms.rows;
+  } catch (err) {
+    if (err.code !== '42P01') throw err;
+  }
+
   return {
     project: pr[0],
     contractConditions,
+    contractTerms,
     items,
     totals: {
       activos,
@@ -426,6 +444,17 @@ function buildGerenciaLargoPlazoV12(fin, mergedParams) {
       <div style="color:#fff;font-family:monospace;font-weight:600">${esc(m3.lpPEDisplay || String(m3.lpPE))}</div></div>
   </div>
 </div>`;
+}
+
+function contractTermsHtml(terms) {
+  if (!terms || !terms.length) return '';
+  const rows = terms
+    .map(
+      (term) =>
+        `<tr><td style="padding:4px 8px;border-bottom:1px solid #e2e8f0;font-weight:700;width:38%">${esc(term.label)}</td><td style="padding:4px 8px;border-bottom:1px solid #e2e8f0">${esc(term.value)}</td></tr>`
+    )
+    .join('');
+  return `<div class="pdf-contract-terms" style="margin-top:18px"><h2>Términos</h2><table style="width:100%;border-collapse:collapse">${rows}</table></div>`;
 }
 
 function contractConditionsHtml(conditions) {
@@ -1098,6 +1127,7 @@ function buildHtmlGerencia(payload) {
   ${est5yHtml ? `<div class="pdf-ger-sec pdf-ger-sec--break">${est5yHtml}</div>` : ''}
   ${m5Blo ? `<div class="pdf-ger-sec pdf-ger-sec--break">${m5Blo}</div>` : ''}
   <p class="muted" style="margin-top:12px">Presentación alineada a <code>zgroup-cotizaciones-v12-final-12.html</code> (imprimirPDF); cifras del motor M1–M5 (LP Cost-Plus v12, TEA banco, margen %).</p>
+  ${contractTermsHtml(payload.contractTerms)}
   ${contractConditionsHtml(payload.contractConditions)}
   ${footerBlock(rp)}
 </div>
@@ -1162,6 +1192,7 @@ function buildHtmlCliente(payload, options = {}) {
   ${modalidadesHtml}
 
   <p class="muted" style="margin-top:16px">Los importes son referenciales en USD. Los valores finales quedan sujetos al contrato y a la modalidad elegida. Este documento no incluye precios unitarios por partida ni información de costos internos.</p>
+  ${contractTermsHtml(payload.contractTerms)}
   ${contractConditionsHtml(payload.contractConditions)}
   ${footerBlock(rp)}
 </body></html>`;

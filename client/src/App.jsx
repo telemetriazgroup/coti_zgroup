@@ -26,6 +26,7 @@ import { ProfilePage } from './pages/ProfilePage';
 import { FinanceDefaultsPage } from './pages/FinanceDefaultsPage';
 import { TelemetryPage } from './pages/TelemetryPage';
 import { ContractConditionsPage } from './pages/ContractConditionsPage';
+import { ContractTermsPage } from './pages/ContractTermsPage';
 
 function RequireAuth() {
   const { user, ready } = useAuth();
@@ -156,6 +157,7 @@ export function App() {
             <Route path="finance-defaults" element={<FinanceDefaultsPage />} />
             <Route path="telemetry" element={<TelemetryPage />} />
             <Route path="condiciones" element={<ContractConditionsPage />} />
+            <Route path="terminos" element={<ContractTermsPage />} />
           </Route>
         </Route>
       </Route>
