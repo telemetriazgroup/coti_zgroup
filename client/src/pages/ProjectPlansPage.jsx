@@ -222,7 +222,7 @@ export function ProjectPlansPage() {
               Arrastra archivos aquí o elige desde tu equipo
             </p>
             <p className="muted mono" style={{ fontSize: 11, marginBottom: 12 }}>
-              PDF, DWG, DXF, PNG, JPG, JPEG, SVG · máx. 25 MB por archivo
+              PDF, DWG, DXF, PNG, JPG, JPEG, SVG · máx. 25 MB por archivo. Cada carga nueva queda como versión actual y la anterior pasa al historial.
             </p>
             <label className="btn btn-primary mono plans-file-btn">
               Seleccionar archivos
@@ -319,7 +319,7 @@ export function ProjectPlansPage() {
 
       {!canSeeHistory && (
         <p className="muted mono" style={{ marginTop: 16, fontSize: 12 }}>
-          Solo ves la versión actual de cada plano. El historial de versiones está disponible para admin y semiadmin.
+          Solo ves la versión actual del plano. El historial de versiones está disponible para admin y semiadmin.
         </p>
       )}
 

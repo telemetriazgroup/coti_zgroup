@@ -94,12 +94,12 @@ router.get('/:id/plans', async (req, res) => {
          FROM project_plans p
          LEFT JOIN users u ON u.id = p.uploaded_by
          WHERE p.project_id = $1
-         ORDER BY p.nombre_original ASC, p.version DESC`
+         ORDER BY p.version DESC, p.uploaded_at DESC`
       : `SELECT p.*, u.email AS uploaded_by_email
          FROM project_plans p
          LEFT JOIN users u ON u.id = p.uploaded_by
          WHERE p.project_id = $1 AND p.is_current = true
-         ORDER BY p.nombre_original ASC`;
+         ORDER BY p.version DESC`;
 
     const { rows } = await pool.query(sql, [req.params.id]);
     const plans = rows.map(mapPlan);
@@ -170,17 +170,12 @@ router.post('/:id/plans', requireRole('ADMIN', 'SEMIADMIN', 'COMERCIAL', 'SUPERU
         const mimeType = file.mimetype || 'application/octet-stream';
 
         const { rows: maxNameRow } = await client.query(
-          `SELECT COALESCE(MAX(version), 0) AS mv FROM project_plans
-           WHERE project_id = $1 AND LOWER(TRIM(nombre_original)) = $2`,
-          [req.params.id, nombreOriginal]
+          `SELECT COALESCE(MAX(version), 0) AS mv FROM project_plans WHERE project_id = $1`,
+          [req.params.id]
         );
         const nextVer = Number(maxNameRow[0].mv) + 1;
 
-        await client.query(
-          `UPDATE project_plans SET is_current = false
-           WHERE project_id = $1 AND LOWER(TRIM(nombre_original)) = $2`,
-          [req.params.id, nombreOriginal]
-        );
+        await client.query(`UPDATE project_plans SET is_current = false WHERE project_id = $1`, [req.params.id]);
 
         const fileId = uuidv4();
         const s3Key = `${req.params.id}/${fileId}/${nombreOriginal}`;
@@ -365,8 +360,8 @@ router.delete('/:id/plans/:planId', requireRole('ADMIN', 'SEMIADMIN', 'COMERCIAL
 
       if (wasCurrent) {
         const { rows: rest } = await client.query(
-          `SELECT id FROM project_plans WHERE project_id = $1 AND nombre_original = $2 ORDER BY version DESC LIMIT 1`,
-          [req.params.id, nombreOriginal]
+          `SELECT id FROM project_plans WHERE project_id = $1 ORDER BY version DESC, uploaded_at DESC LIMIT 1`,
+          [req.params.id]
         );
         if (rest[0]) {
           await client.query(`UPDATE project_plans SET is_current = true WHERE id = $1`, [rest[0].id]);

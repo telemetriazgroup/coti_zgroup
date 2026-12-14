@@ -56,13 +56,15 @@ Los archivados (`deleted_at`) desaparecen del listado. Solo el `SUPERUSER` puede
 | --- | --- | --- | --- | --- | --- |
 | Crear proyecto | Sí | Sí | Sí | Sí | No |
 | Editar líneas del presupuesto y planos | Sí | Sí (cualquier proyecto activo) | Sí, en propios, equipo, grupo o compartidos | Sí, en propios o compartidos | No |
+| Ver planos, SVG, HTML y cotización PDF | Sí, todas las versiones | Sí, todas las versiones | Sí, todas las versiones de los proyectos que ve | Solo la versión actual de los proyectos que ve | Solo la versión actual del proyecto asignado |
+| Subir o eliminar HTML y cotización PDF | Sí | Sí, en cualquier proyecto activo | Sí, si puede escribir el proyecto | Sí, si puede escribir el proyecto | No |
 | Editar kits | Sí | Sí, si puede leer el proyecto | Igual que ADMIN | Solo si es el dueño | No |
-| Cambiar nombre, cliente o referencia Odoo | Sí | Sí, en propios o de un comercial de su equipo | Igual, solo equipo propio (un proyecto de otro semiadmin del grupo no) | No | No |
+| Cambiar nombre, cliente o referencia Odoo | Sí | Sí, en cualquier proyecto activo | Solo equipo propio (un proyecto de otro semiadmin del grupo no) | No | No |
 | Cambiar estado, moneda y tipo de cambio | Sí | Sí, si puede escribir | Sí, si puede escribir | Sí, si puede escribir | No |
 | Cambiar mercado nacional / internacional | Sí | Sí | No | No | No |
 | Clonar | Sí | Sí, si puede leerlo | Sí, si puede leerlo | Sí, si puede escribirlo | No |
-| Compartir | Sí | Sí | Sí | No | No |
-| Archivar (borrado lógico) | Sí | Sí, si es el dueño | Sí, si es el dueño o es de su equipo o grupo | No | No |
+| Compartir | Sí | Sí, en cualquier proyecto activo | Sí, en propios y en los de su equipo o grupo | No | No |
+| Archivar (borrado lógico) | Sí | Sí, en cualquier proyecto activo | Sí, si es el dueño | No | No |
 | Restaurar archivado | Sí | No | No | No | No |
 | Ver bitácora del proyecto | Sí | No | No | No | No |
 | PDF Cliente | Sí | Sí | Sí | Sí, si no hay precios pendientes | No |

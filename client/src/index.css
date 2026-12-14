@@ -3911,6 +3911,9 @@ select.form-input {
   border-radius: 6px;
   background: #0a0a0a;
 }
+.plans-preview__frame--html {
+  background: #fff;
+}
 
 /* ─── Guía de usuario (/guia) ───────────────────────────────── */
 .user-guide .guide-layout {

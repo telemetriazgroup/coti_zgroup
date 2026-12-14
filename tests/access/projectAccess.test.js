@@ -1,6 +1,6 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert');
-const { canReadProject, canWriteProject, canViewProjectAudit, canEditProjectKits, canManageProject } = require('../../server/utils/projectAccess');
+const { canReadProject, canWriteProject, canViewProjectAudit, canEditProjectKits, canManageProject, canEditProjectMetadata } = require('../../server/utils/projectAccess');
 const { canViewArchivedProjects, SHARE_TARGET_ROLES } = require('../../server/utils/userRoles');
 
 describe('visibilidad de proyectos por rol', () => {
@@ -15,6 +15,21 @@ describe('visibilidad de proyectos por rol', () => {
     assert.strictEqual(canReadProject(admin, project, {}), true);
     assert.strictEqual(canWriteProject(admin, project, {}), true);
     assert.strictEqual(canWriteProject(admin, { ...project, created_by: admin.id }, {}), true);
+  });
+
+  it('ADMIN comparte, edita y archiva proyectos ajenos', () => {
+    assert.strictEqual(canManageProject(admin, project, {}), true);
+    assert.strictEqual(canEditProjectMetadata(admin, project, {}), true);
+    const otherAdmin = { id: 'adm2', role: 'ADMIN' };
+    assert.strictEqual(canManageProject(admin, { ...project, created_by: otherAdmin.id }, {}), true);
+    assert.strictEqual(canEditProjectMetadata(admin, { ...project, created_by: otherAdmin.id }, {}), true);
+  });
+
+  it('SEMIADMIN no gestiona un proyecto ajeno fuera de su equipo', () => {
+    const semi = { id: 's1', role: 'SEMIADMIN' };
+    assert.strictEqual(canManageProject(semi, project, {}), false);
+    assert.strictEqual(canEditProjectMetadata(semi, project, {}), false);
+    assert.strictEqual(canEditProjectMetadata(semi, project, { isTeamCommercial: true }), true);
   });
 
   it('COMERCIAL compartido no edita kits; ADMIN sí en proyectos ajenos', () => {

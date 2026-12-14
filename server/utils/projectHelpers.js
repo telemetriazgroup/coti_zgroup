@@ -28,8 +28,8 @@ function mapProject(row, viewerId, viewerRole) {
 
   const canEditMetadata =
     viewerRole === 'SUPERUSER' ||
+    viewerRole === 'ADMIN' ||
     isOwner ||
-    (viewerRole === 'ADMIN' && isTeam === true) ||
     (viewerRole === 'SEMIADMIN' && isTeam === true);
 
   const canEditKits =

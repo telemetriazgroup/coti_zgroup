@@ -394,6 +394,7 @@ export function ProjectBudgetPage() {
   const canManageShare =
     canShareProjects() &&
     (isSuperuser() ||
+      user?.role === 'ADMIN' ||
       project?.createdBy === user?.id ||
       (user?.role === 'SEMIADMIN' && (project?.accessKind === 'team' || project?.accessKind === 'group')));
 

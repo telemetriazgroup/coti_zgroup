@@ -339,22 +339,22 @@ export function ProjectsPage() {
   }
 
   function canArchiveRow(row) {
-    if (isSuperuser()) return true;
-    return (isAdmin() || user?.role === 'SEMIADMIN') && row.createdBy === user?.id;
+    if (isSuperuser() || user?.role === 'ADMIN') return true;
+    return user?.role === 'SEMIADMIN' && row.createdBy === user?.id;
   }
 
   function canShareRow(row) {
+    if (isSuperuser() || user?.role === 'ADMIN') return true;
     if (canArchiveRow(row)) return true;
     return user?.role === 'SEMIADMIN' && (row.accessKind === 'team' || row.accessKind === 'group');
   }
 
   function canEditProjectMeta(row) {
-    if (isSuperuser()) return true;
+    if (isSuperuser() || user?.role === 'ADMIN') return true;
     if (user?.role === 'SEMIADMIN') {
       return row.createdBy === user?.id || row.accessKind === 'team';
     }
-    if (!isAdmin()) return false;
-    return row.accessKind === 'own' || row.accessKind === 'team';
+    return false;
   }
 
   function openClone(row) {

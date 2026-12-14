@@ -254,7 +254,7 @@ router.put(
       }
       const shareCtx = await loadProjectAccessContext(req.user, pr[0]);
       if (!canManageProject(req.user, pr[0], shareCtx)) {
-        return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Solo el dueño o el semiadmin del equipo puede compartir' } });
+        return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'No puede compartir este proyecto' } });
       }
       if (pr[0].deleted_at) {
         return res.status(400).json({ success: false, error: { code: 'DELETED', message: 'Proyecto archivado' } });

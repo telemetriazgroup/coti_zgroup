@@ -11,6 +11,10 @@ import { UsersPage } from './pages/UsersPage';
 import { CatalogPage } from './pages/CatalogPage';
 import { ProjectBudgetPage } from './pages/ProjectBudgetPage';
 import { ProjectPlansPage } from './pages/ProjectPlansPage';
+import { ProjectSvgPage } from './pages/ProjectSvgPage';
+import { ProjectSkillPage } from './pages/ProjectSkillPage';
+import { ProjectHtmlPage } from './pages/ProjectHtmlPage';
+import { ProjectQuotePage } from './pages/ProjectQuotePage';
 import { UserGuidePage } from './pages/UserGuidePage';
 import { SuperuserPage } from './pages/SuperuserPage';
 import { ImpersonatePage } from './pages/ImpersonatePage';
@@ -122,6 +126,10 @@ export function App() {
           <Route path="projects" element={<ProjectsPage />} />
           <Route path="projects/:projectId/presupuesto" element={<ProjectBudgetPage />} />
           <Route path="projects/:projectId/planos" element={<ProjectPlansPage />} />
+          <Route path="projects/:projectId/svg" element={<ProjectSvgPage />} />
+          <Route path="projects/:projectId/skill" element={<ProjectSkillPage />} />
+          <Route path="projects/:projectId/html" element={<ProjectHtmlPage />} />
+          <Route path="projects/:projectId/cotizacion" element={<ProjectQuotePage />} />
           <Route path="catalog" element={<CatalogPage />} />
           <Route path="clients" element={<ClientsPage />} />
           <Route path="profile" element={<ProfilePage />} />

@@ -26,11 +26,13 @@ function canWriteProject(user, row, ctx = {}) {
 }
 
 /**
- * Archivar: dueño ADMIN/SEMIADMIN o superusuario.
- * Compartir: lo mismo, y el SEMIADMIN también en proyectos de su equipo o de su grupo.
+ * Archivar y compartir.
+ * ADMIN y superusuario: cualquier proyecto.
+ * SEMIADMIN: los propios, y al compartir también los de su equipo o de su grupo.
  */
 function canManageProject(user, row, ctx = {}) {
   if (isSuperuser(user)) return true;
+  if (user.role === 'ADMIN') return true;
   if (isAdminLikeRole(user.role) && row.created_by === user.id) return true;
   if (user.role === 'SEMIADMIN' && (ctx.isTeamCommercial === true || ctx.isGroupAccess === true)) return true;
   return false;
@@ -62,9 +64,10 @@ function canEditProjectKits(user, row, ctx = {}) {
   return false;
 }
 
-/** Editar nombre, cliente u Odoo: propio admin, superusuario o proyecto de comercial del equipo (no otros ADMIN). */
+/** Editar nombre, cliente u Odoo: ADMIN cualquier proyecto; el resto, propio o comercial del equipo. */
 function canEditProjectMetadata(user, row, ctx = {}) {
   if (isSuperuser(user)) return true;
+  if (user.role === 'ADMIN') return true;
   if (row.created_by === user.id) return true;
   if (isAdminLikeRole(user.role) && ctx.isTeamCommercial === true) return true;
   return false;

@@ -668,6 +668,66 @@ CREATE TABLE project_plans (
 CREATE INDEX idx_project_plans_project_id ON project_plans(project_id);
 CREATE INDEX idx_project_plans_is_current ON project_plans(is_current);
 
+-- ─── PROJECT SVGS (diseños 3D del presupuesto) ──────────────────
+
+CREATE TABLE project_svgs (
+  id              UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  project_id      UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  nombre_original VARCHAR(255) NOT NULL,
+  s3_key          VARCHAR(500) NOT NULL,
+  s3_bucket       VARCHAR(100),
+  mime_type       VARCHAR(100),
+  size_bytes      BIGINT,
+  version         INTEGER NOT NULL DEFAULT 1,
+  is_current      BOOLEAN NOT NULL DEFAULT true,
+  uploaded_by     UUID REFERENCES users(id) ON DELETE SET NULL,
+  uploaded_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  notas_revision  TEXT
+);
+
+CREATE INDEX idx_project_svgs_project_id ON project_svgs(project_id);
+CREATE INDEX idx_project_svgs_is_current ON project_svgs(is_current);
+
+-- ─── PROJECT HTML (archivos HTML versionados) ──────────────────
+
+CREATE TABLE project_htmls (
+  id              UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  project_id      UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  nombre_original VARCHAR(255) NOT NULL,
+  s3_key          VARCHAR(500) NOT NULL,
+  s3_bucket       VARCHAR(100),
+  mime_type       VARCHAR(100),
+  size_bytes      BIGINT,
+  version         INTEGER NOT NULL DEFAULT 1,
+  is_current      BOOLEAN NOT NULL DEFAULT true,
+  uploaded_by     UUID REFERENCES users(id) ON DELETE SET NULL,
+  uploaded_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  notas_revision  TEXT
+);
+
+CREATE INDEX idx_project_htmls_project_id ON project_htmls(project_id);
+CREATE INDEX idx_project_htmls_is_current ON project_htmls(is_current);
+
+-- ─── PROJECT QUOTES (PDF de cotización para el cliente) ────────
+
+CREATE TABLE project_quotes (
+  id              UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  project_id      UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  nombre_original VARCHAR(255) NOT NULL,
+  s3_key          VARCHAR(500) NOT NULL,
+  s3_bucket       VARCHAR(100),
+  mime_type       VARCHAR(100),
+  size_bytes      BIGINT,
+  version         INTEGER NOT NULL DEFAULT 1,
+  is_current      BOOLEAN NOT NULL DEFAULT true,
+  uploaded_by     UUID REFERENCES users(id) ON DELETE SET NULL,
+  uploaded_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  notas_revision  TEXT
+);
+
+CREATE INDEX idx_project_quotes_project_id ON project_quotes(project_id);
+CREATE INDEX idx_project_quotes_is_current ON project_quotes(is_current);
+
 -- ─── PROJECT BUDGET SNAPSHOTS ──────────────────────────────────
 
 CREATE TABLE project_budget_snapshots (

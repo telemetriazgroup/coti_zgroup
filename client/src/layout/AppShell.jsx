@@ -21,7 +21,7 @@ export function AppShell() {
   useReportUserActivity(Boolean(user));
   const prevFocusRef = useRef(false);
 
-  const isProjectFocus = /^\/projects\/[^/]+\/(presupuesto|planos)$/.test(location.pathname);
+  const isProjectFocus = /^\/projects\/[^/]+\/(presupuesto|planos|svg|skill|html|cotizacion)$/.test(location.pathname);
 
   const [isMobile, setIsMobile] = useState(() =>
     typeof window !== 'undefined' ? window.matchMedia('(max-width: 900px)').matches : false
