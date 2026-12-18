@@ -348,6 +348,12 @@ router.delete('/:id/plans/:planId', requireRole('ADMIN', 'SEMIADMIN', 'COMERCIAL
       return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Plano no encontrado' } });
     }
     const plan = rows[0];
+    if (plan.is_current && !isSuperuser(req.user)) {
+      return res.status(403).json({
+        success: false,
+        error: { code: 'FORBIDDEN', message: 'Solo el SUPERUSER puede eliminar la versión actual' },
+      });
+    }
     const nombreOriginal = plan.nombre_original;
     const wasCurrent = plan.is_current;
 

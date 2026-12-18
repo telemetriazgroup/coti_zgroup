@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api, getBlob, postFormDataWithProgress } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
-import { canWriteProjects, hasAdminPanelAccess } from '../lib/userRoles';
+import { canWriteProjects, hasAdminPanelAccess, isSuperuser } from '../lib/userRoles';
 import { Modal } from '../components/Modal';
 import { ProjectWorkNav } from '../components/ProjectWorkNav';
 import { QuotationStatusFlow } from '../components/QuotationStatusFlow';
@@ -33,6 +33,7 @@ export function ProjectSvgPage() {
   const { user } = useAuth();
   const canWrite = canWriteProjects(user);
   const canSeeHistory = hasAdminPanelAccess(user);
+  const superuser = isSuperuser(user);
   const viewerMode = user?.role === 'VIEWER';
 
   const [project, setProject] = useState(null);
@@ -305,7 +306,7 @@ export function ProjectSvgPage() {
                       <button type="button" className="btn-link mono" onClick={() => openPreview(sv)}>
                         Ver / previsualizar
                       </button>
-                      {canWrite && (
+                      {canWrite && (!sv.isCurrent || superuser) && (
                         <button
                           type="button"
                           className="btn-link btn-link--danger mono"

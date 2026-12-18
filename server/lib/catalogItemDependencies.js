@@ -14,6 +14,8 @@ function mapDepRow(row, child = null) {
     optionGroupKey: row.option_group_key || null,
     optionGroupLabel: row.option_group_label || null,
     optionGroupSort: row.option_group_sort != null ? Number(row.option_group_sort) : 0,
+    optionGroupSelection:
+      String(row.option_group_selection || 'SINGLE').toUpperCase() === 'MULTI' ? 'MULTI' : 'SINGLE',
     isDefault: row.is_default === true,
     installFormId: row.install_form_id || null,
     childInstallFormId: row.child_install_form_id || null,
@@ -157,6 +159,10 @@ function normalizeDepRole(raw) {
   return r === 'FIXED' ? 'FIXED' : 'OPTION';
 }
 
+function normalizeGroupSelection(raw) {
+  return String(raw || 'SINGLE').toUpperCase() === 'MULTI' ? 'MULTI' : 'SINGLE';
+}
+
 async function validateDependencies(parentItemId, deps, client = null, { kitConfigMode = 'LEGACY' } = {}) {
   const q = client ? client.query.bind(client) : pool.query.bind(pool);
   const seen = new Set();
@@ -176,12 +182,16 @@ async function validateDependencies(parentItemId, deps, client = null, { kitConf
         : d.option_group_sort != null
           ? Number(d.option_group_sort)
           : 0;
+    let optionGroupSelection = normalizeGroupSelection(
+      d.optionGroupSelection || d.option_group_selection
+    );
     const isDefault = d.isDefault === true || d.is_default === true;
 
     if (mode === 'LEGACY' || role === 'FIXED') {
       optionGroupKey = null;
       optionGroupLabel = null;
       optionGroupSort = 0;
+      optionGroupSelection = 'SINGLE';
     } else if (mode === 'BUILDER' && role === 'OPTION') {
       if (!optionGroupKey || !String(optionGroupKey).trim()) {
         return {
@@ -257,6 +267,7 @@ async function validateDependencies(parentItemId, deps, client = null, { kitConf
       optionGroupKey,
       optionGroupLabel,
       optionGroupSort,
+      optionGroupSelection: mode === 'BUILDER' && role === 'OPTION' ? optionGroupSelection : 'SINGLE',
       isDefault: mode === 'BUILDER' && role === 'OPTION' ? isDefault : false,
       childInstallFormId,
     });
@@ -270,8 +281,13 @@ async function validateDependencies(parentItemId, deps, client = null, { kitConf
       byGroup.get(d.optionGroupKey).push(d);
     }
     for (const [, list] of byGroup) {
+      // Misma clave → mismo modo de selección
+      const modeVotes = list.map((d) => d.optionGroupSelection);
+      const groupSelection = modeVotes.includes('MULTI') ? 'MULTI' : 'SINGLE';
+      for (const d of list) d.optionGroupSelection = groupSelection;
+
       const defaults = list.filter((d) => d.isDefault);
-      if (defaults.length > 1) {
+      if (groupSelection === 'SINGLE' && defaults.length > 1) {
         let kept = false;
         for (const d of list) {
           if (d.isDefault && !kept) {
@@ -281,6 +297,7 @@ async function validateDependencies(parentItemId, deps, client = null, { kitConf
           }
         }
       }
+      // MULTI: se permiten 0..N is_default
     }
   }
 
@@ -317,9 +334,9 @@ async function setItemDependencies(parentItemId, deps, client = null, opts = {})
     await q(
       `INSERT INTO catalog_item_dependencies
         (parent_item_id, child_item_id, qty, sort_order, dep_role,
-         option_group_key, option_group_label, option_group_sort, is_default,
+         option_group_key, option_group_label, option_group_sort, option_group_selection, is_default,
          install_form_id, child_install_form_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULL, $10)`,
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULL, $11)`,
       [
         parentItemId,
         d.childItemId,
@@ -329,6 +346,7 @@ async function setItemDependencies(parentItemId, deps, client = null, opts = {})
         d.optionGroupKey,
         d.optionGroupLabel,
         d.optionGroupSort,
+        d.optionGroupSelection || 'SINGLE',
         d.isDefault,
         d.childInstallFormId || null,
       ]

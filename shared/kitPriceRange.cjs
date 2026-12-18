@@ -3,7 +3,8 @@
  * Puro: sin I/O. Compatible CJS (Node) y Vite (import named).
  *
  * Legacy: min = mínimo (qty×price) de una sola dep; max = suma de todas.
- * Builder: min/max = Σ(fijos) + Σ_grupos(min|max opción × qty).
+ * Builder SINGLE: min/max = Σ(fijos) + Σ_grupos(min|max de una opción).
+ * Builder MULTI: por grupo min += 0; max += suma de todas las opciones.
  *
  * Recursivo: un hijo KIT aporta min/max de su propio BOM (hasta maxDepth).
  */
@@ -61,9 +62,17 @@ function sortDeps(a, b) {
   });
 }
 
+function groupSelectionOf(dep) {
+  return String(dep.optionGroupSelection || dep.option_group_selection || 'SINGLE').toUpperCase() ===
+    'MULTI'
+    ? 'MULTI'
+    : 'SINGLE';
+}
+
 /**
  * Selecciona deps por defecto de un nivel.
- * BUILDER: todos FIXED + una OPTION por grupo (isDefault o primera por sort).
+ * BUILDER SINGLE: todos FIXED + una OPTION por grupo (isDefault o primera).
+ * BUILDER MULTI: todos FIXED + todas las isDefault del grupo (puede ser 0).
  * LEGACY: todas las deps.
  * @param {Array} deps
  * @param {'LEGACY'|'BUILDER'} mode
@@ -83,13 +92,20 @@ function selectDefaultDeps(deps, mode = 'LEGACY') {
   for (const d of list) {
     if (depRole(d) !== 'OPTION') continue;
     const g = groupKeyOf(d);
-    if (!groups.has(g)) groups.set(g, []);
-    groups.get(g).push(d);
+    if (!groups.has(g)) groups.set(g, { selection: 'SINGLE', opts: [] });
+    const entry = groups.get(g);
+    if (groupSelectionOf(d) === 'MULTI') entry.selection = 'MULTI';
+    entry.opts.push(d);
   }
-  for (const opts of groups.values()) {
-    opts.sort(sortDeps);
-    const def = opts.find((o) => o.isDefault === true || o.is_default === true);
-    selected.push(def || opts[0]);
+  for (const entry of groups.values()) {
+    entry.opts.sort(sortDeps);
+    if (entry.selection === 'MULTI') {
+      const defaults = entry.opts.filter((o) => o.isDefault === true || o.is_default === true);
+      selected.push(...defaults);
+      continue;
+    }
+    const def = entry.opts.find((o) => o.isDefault === true || o.is_default === true);
+    selected.push(def || entry.opts[0]);
   }
   return selected.filter(Boolean);
 }
@@ -206,16 +222,25 @@ function computeKitPriceRangeRecursive(deps, mode = 'LEGACY', opts = {}) {
       continue;
     }
     const gKey = groupKeyOf(dep);
-    if (!groups.has(gKey)) groups.set(gKey, []);
-    groups.get(gKey).push(amt);
+    if (!groups.has(gKey)) {
+      groups.set(gKey, { selection: groupSelectionOf(dep), amounts: [] });
+    }
+    const g = groups.get(gKey);
+    if (groupSelectionOf(dep) === 'MULTI') g.selection = 'MULTI';
+    g.amounts.push(amt);
   }
 
   let min = fixedMin;
   let max = fixedMax;
-  for (const amounts of groups.values()) {
-    if (!amounts.length) continue;
-    min += Math.min(...amounts.map((a) => a.min));
-    max += Math.max(...amounts.map((a) => a.max));
+  for (const g of groups.values()) {
+    if (!g.amounts.length) continue;
+    if (g.selection === 'MULTI') {
+      // 0..N: mínimo sin opciones; máximo = suma de todas
+      max += g.amounts.reduce((s, a) => s + a.max, 0);
+      continue;
+    }
+    min += Math.min(...g.amounts.map((a) => a.min));
+    max += Math.max(...g.amounts.map((a) => a.max));
   }
 
   min = round2(min);

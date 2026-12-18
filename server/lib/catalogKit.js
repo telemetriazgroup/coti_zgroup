@@ -73,6 +73,8 @@ function mapDepToRangeNode(dep, market = 'NACIONAL') {
     hasDualPrice: child.hasDualPrice === true,
     role: dep.role || dep.depRole || 'OPTION',
     optionGroupKey: dep.optionGroupKey || null,
+    optionGroupSelection:
+      String(dep.optionGroupSelection || 'SINGLE').toUpperCase() === 'MULTI' ? 'MULTI' : 'SINGLE',
     isDefault: dep.isDefault === true,
     sortOrder: dep.sortOrder,
     optionGroupSort: dep.optionGroupSort,
@@ -255,7 +257,11 @@ async function assertKitDependencies(parentItemId, client = null) {
           message: 'Cada grupo de opciones debe tener al menos una opción',
         };
       }
-      if (!missingDefaultLabel && !inGroup.some((d) => d.isDefault === true)) {
+      const multi = inGroup.some(
+        (d) => String(d.optionGroupSelection || 'SINGLE').toUpperCase() === 'MULTI'
+      );
+      // MULTI puede no tener predeterminada; SINGLE sí avisa
+      if (!multi && !missingDefaultLabel && !inGroup.some((d) => d.isDefault === true)) {
         missingDefaultLabel = inGroup[0]?.optionGroupLabel || gKey;
       }
     }
@@ -372,10 +378,14 @@ function validateKitSelection(templateMeta, lines, catalogDeps = null) {
       if (!groups.has(dep.optionGroupKey)) {
         groups.set(dep.optionGroupKey, {
           label: dep.optionGroupLabel || dep.optionGroupKey,
+          selection:
+            String(dep.optionGroupSelection || 'SINGLE').toUpperCase() === 'MULTI' ? 'MULTI' : 'SINGLE',
           options: [],
         });
       }
-      groups.get(dep.optionGroupKey).options.push(dep);
+      const g = groups.get(dep.optionGroupKey);
+      if (String(dep.optionGroupSelection || '').toUpperCase() === 'MULTI') g.selection = 'MULTI';
+      g.options.push(dep);
     }
     for (const [, g] of groups) {
       let selected = 0;
@@ -386,6 +396,10 @@ function validateKitSelection(templateMeta, lines, catalogDeps = null) {
         } else if (includedIds.has(opt.childItemId)) {
           selected += 1;
         }
+      }
+      if (g.selection === 'MULTI') {
+        // 0..N permitido
+        continue;
       }
       if (selected !== 1) {
         return {
@@ -424,16 +438,25 @@ function validateKitSelection(templateMeta, lines, catalogDeps = null) {
   const optionLines = templateLines.filter((l) => (l.depRole || l.role) === 'OPTION' && l.optionGroupKey);
   const groups = new Map();
   for (const l of optionLines) {
-    if (!groups.has(l.optionGroupKey)) groups.set(l.optionGroupKey, []);
-    groups.get(l.optionGroupKey).push(l);
+    if (!groups.has(l.optionGroupKey)) {
+      groups.set(l.optionGroupKey, {
+        selection:
+          String(l.optionGroupSelection || 'SINGLE').toUpperCase() === 'MULTI' ? 'MULTI' : 'SINGLE',
+        opts: [],
+      });
+    }
+    const g = groups.get(l.optionGroupKey);
+    if (String(l.optionGroupSelection || '').toUpperCase() === 'MULTI') g.selection = 'MULTI';
+    g.opts.push(l);
   }
-  for (const [gKey, opts] of groups) {
-    const selected = opts.filter((l) => {
+  for (const [gKey, g] of groups) {
+    if (g.selection === 'MULTI') continue;
+    const selected = g.opts.filter((l) => {
       if (l.isNestedKit) return lineCoversNested(included, l.catalogItemId, l.codigo) || l.nestedConfigured;
       return l.included !== false;
     });
     if (selected.length !== 1) {
-      const label = opts[0]?.optionGroupLabel || gKey;
+      const label = g.opts[0]?.optionGroupLabel || gKey;
       return {
         ok: false,
         code: 'KIT_GROUP_SELECT_ONE',
@@ -446,7 +469,9 @@ function validateKitSelection(templateMeta, lines, catalogDeps = null) {
 }
 
 /**
- * Aplica selección BUILDER: una opción por grupo (isDefault o primera).
+ * Aplica selección BUILDER:
+ * - SINGLE: una opción por grupo (isDefault o primera)
+ * - MULTI: todas las isDefault (o ninguna si no hay defaults)
  */
 function applyBuilderInclusion(lines) {
   const byGroup = new Map();
@@ -462,6 +487,16 @@ function applyBuilderInclusion(lines) {
       if (sa !== sb) return sa - sb;
       return String(a.codigo || '').localeCompare(String(b.codigo || ''), 'es', { numeric: true });
     });
+    const multi = optsInGroup.some(
+      (l) => String(l.optionGroupSelection || 'SINGLE').toUpperCase() === 'MULTI'
+    );
+    if (multi) {
+      const anyDefault = optsInGroup.some((l) => l.isDefault);
+      for (const l of optsInGroup) {
+        l.included = anyDefault ? l.isDefault === true : false;
+      }
+      continue;
+    }
     const def = optsInGroup.find((l) => l.isDefault);
     const keepId = (def || optsInGroup[0])?.catalogItemId;
     for (const l of optsInGroup) {
@@ -799,6 +834,8 @@ async function resolveKitTemplate(catalogItemId, rootQty = 1, client = null, opt
       optionGroupKey: dep.optionGroupKey || null,
       optionGroupLabel: dep.optionGroupLabel || null,
       optionGroupSort: dep.optionGroupSort != null ? Number(dep.optionGroupSort) : 0,
+      optionGroupSelection:
+        String(dep.optionGroupSelection || 'SINGLE').toUpperCase() === 'MULTI' ? 'MULTI' : 'SINGLE',
       isDefault: dep.isDefault === true,
       isNestedKit: childIsKit && opts.expandNestedMeta !== false,
       nestedConfigured: childIsKit ? false : undefined,

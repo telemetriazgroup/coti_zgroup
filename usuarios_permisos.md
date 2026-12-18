@@ -57,8 +57,10 @@ Los archivados (`deleted_at`) desaparecen del listado. Solo el `SUPERUSER` puede
 | Crear proyecto | Sí | Sí | Sí | Sí | No |
 | Editar líneas del presupuesto y planos | Sí | Sí (cualquier proyecto activo) | Sí, en propios, equipo, grupo o compartidos | Sí, en propios o compartidos | No |
 | Ver planos, SVG, HTML y cotización PDF | Sí, todas las versiones | Sí, todas las versiones | Sí, todas las versiones de los proyectos que ve | Solo la versión actual de los proyectos que ve | Solo la versión actual del proyecto asignado |
-| Subir o eliminar HTML | Sí | Sí, en cualquier proyecto activo | No, solo consulta | No, solo consulta | No, solo consulta |
-| Subir o eliminar cotización PDF | Sí | Sí, en cualquier proyecto activo | Sí, si puede escribir el proyecto | Sí, si puede escribir el proyecto | No |
+| Eliminar versión actual de planos, SVG, HTML o cotización | Sí | No | No | No | No |
+| Eliminar versiones anteriores de planos, SVG, HTML o cotización | Sí | Sí, en proyectos activos | Sí, si puede escribir el proyecto | Sí, si puede escribir el proyecto | No |
+| Subir o eliminar HTML (no actual) | Sí | Sí, en cualquier proyecto activo | No, solo consulta | No, solo consulta | No, solo consulta |
+| Subir o eliminar cotización PDF (no actual) | Sí | Sí, en cualquier proyecto activo | Sí, si puede escribir el proyecto | Sí, si puede escribir el proyecto | No |
 | Editar kits | Sí | Sí, si puede leer el proyecto | Igual que ADMIN | Solo si es el dueño | No |
 | Cambiar nombre, cliente o referencia Odoo | Sí | Sí, en cualquier proyecto activo | Solo equipo propio (un proyecto de otro semiadmin del grupo no) | No | No |
 | Cambiar estado, moneda y tipo de cambio | Sí | Sí, si puede escribir | Sí, si puede escribir | Sí, si puede escribir | No |
@@ -210,7 +212,10 @@ Observación de producto (implementado):
 2. **Editor de dependencias:** al armar el PF se muestra P. unit. y subtotal por componente, no solo cantidades.
 3. **Modo configuración (checkbox en el ítem PF, default apagado = legacy):**
    - Sección de **equipos fijos** (siempre incluidos).
-   - **Grupos de opción** (radio: exactamente una por grupo), con cantidades y precios.
+   - **Grupos de opción** por modo de selección (`option_group_selection`):
+     - **Radio / SINGLE** (default): exactamente una opción (`radio · 1 de N`).
+     - **Multiopción / MULTI**: cero o más (`multiopción · 0–N de M`); en catálogo los defaults son checkboxes.
+   - Rango de precio del PF: en SINGLE, min/max de una opción por grupo; en MULTI, min sin opciones del grupo (0) y max = suma de todas.
 4. **PF dentro de PF:** al cotizar, un hijo que sea producto final no queda como línea opaca: hay que **configurarlo** (selector anidado) y se aplanan sus hojas bajo el grupo `nested:<id>`. El precio de cada hoja respeta el mercado del proyecto (NACIONAL / INTERNACIONAL).
 5. Migración segura: ítems existentes quedan en `kit_config_mode = LEGACY` sin cambios de comportamiento salvo el rango en listado y la exigencia de ≥1 componente al guardar el conjunto.
 

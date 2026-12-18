@@ -426,6 +426,8 @@ CREATE TABLE catalog_item_dependencies (
   option_group_key VARCHAR(64),
   option_group_label VARCHAR(300),
   option_group_sort INT NOT NULL DEFAULT 0,
+  option_group_selection VARCHAR(16) NOT NULL DEFAULT 'SINGLE'
+                    CHECK (option_group_selection IN ('SINGLE', 'MULTI')),
   is_default      BOOLEAN NOT NULL DEFAULT false,
   install_form_id UUID REFERENCES catalog_install_forms(id) ON DELETE CASCADE,
   -- Forma del hijo cuando el hijo tiene install_forms_enabled (deps de un PF/KIT).

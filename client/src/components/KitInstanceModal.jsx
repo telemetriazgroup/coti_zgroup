@@ -78,24 +78,27 @@ function groupKeyRank(key) {
   return 0;
 }
 
+function isMultiOptionGroup(lineOrOpts) {
+  if (Array.isArray(lineOrOpts)) {
+    return lineOrOpts.some(
+      (l) => String(l?.optionGroupSelection || 'SINGLE').toUpperCase() === 'MULTI'
+    );
+  }
+  return String(lineOrOpts?.optionGroupSelection || 'SINGLE').toUpperCase() === 'MULTI';
+}
+
 /**
- * Como Editar ítem: todas las opciones del radio juntas,
- * y debajo los anidados de la opción seleccionada.
+ * Como Editar ítem: opciones del grupo juntas,
+ * y debajo los anidados de las opciones seleccionadas (1 o varias en multi).
  */
 function sortKitModalLines(list) {
   const items = list || [];
+  /** optionGroupKey → Set de catalogItemId seleccionados */
   const selectedByOpt = new Map();
   for (const l of items) {
-    if (l.depRole === 'OPTION' && l.optionGroupKey && l.isNestedKit && l.included !== false) {
-      selectedByOpt.set(l.optionGroupKey, l.catalogItemId);
-    } else if (
-      l.depRole === 'OPTION' &&
-      l.optionGroupKey &&
-      l.included !== false &&
-      !selectedByOpt.has(l.optionGroupKey)
-    ) {
-      selectedByOpt.set(l.optionGroupKey, l.catalogItemId);
-    }
+    if (l.depRole !== 'OPTION' || !l.optionGroupKey || l.included === false) continue;
+    if (!selectedByOpt.has(l.optionGroupKey)) selectedByOpt.set(l.optionGroupKey, new Set());
+    selectedByOpt.get(l.optionGroupKey).add(l.catalogItemId);
   }
   const cluster = (l) => {
     const opt =
@@ -103,8 +106,8 @@ function sortKitModalLines(list) {
         ? l.optionGroupKey
         : l.nestedParentOptionGroupKey || null;
     if (!opt || !selectedByOpt.has(opt)) return null;
-    const selectedId = selectedByOpt.get(opt);
-    // band 0 = radios del grupo (juntos, orden catálogo); band 1 = anidados de la elegida
+    const selectedIds = selectedByOpt.get(opt);
+    // band 0 = opciones del grupo; band 1 = anidados de las elegidas
     if (l.depRole === 'OPTION' && l.optionGroupKey === opt) {
       return {
         opt,
@@ -113,11 +116,16 @@ function sortKitModalLines(list) {
         code: String(l.codigo || ''),
       };
     }
-    if (!l.isNestedKit && l.nestedRootParentId === selectedId) {
-      return { opt, band: 1, sub: 0, code: '' };
+    if (!l.isNestedKit && l.nestedRootParentId && selectedIds.has(l.nestedRootParentId)) {
+      return { opt, band: 1, sub: 0, code: String(l.nestedRootParentId || '') };
     }
     if (l.nestedParentOptionGroupKey === opt) {
-      return { opt, band: 1, sub: 1, code: '' };
+      return {
+        opt,
+        band: 1,
+        sub: 1,
+        code: String(l.nestedRootParentId || l.nestedParentId || ''),
+      };
     }
     return { opt, band: 2, sub: 0, code: '' };
   };
@@ -659,7 +667,7 @@ export function KitInstanceModal({
       }
       return copy;
     });
-    // Si hay hojas previas, forzar radios del builder según esas hojas
+    // Si hay hojas previas, forzar selección del builder según esas hojas
     if (ids.size) {
       const byGroup = new Map();
       for (const l of lines) {
@@ -668,6 +676,12 @@ export function KitInstanceModal({
         byGroup.get(l.optionGroupKey).push(l);
       }
       for (const opts of byGroup.values()) {
+        if (isMultiOptionGroup(opts)) {
+          for (const o of opts) {
+            o.included = ids.has(o.catalogItemId);
+          }
+          continue;
+        }
         const hit = opts.find((o) => ids.has(o.catalogItemId));
         for (const o of opts) {
           o.included = hit ? o.catalogItemId === hit.catalogItemId : o.included;
@@ -1085,12 +1099,128 @@ export function KitInstanceModal({
       for (const l of lines) pushOpt(l);
       for (const l of template?.lines || []) pushOpt(l);
 
+      const multi = isMultiOptionGroup(target) || isMultiOptionGroup(optionMeta);
       const nestedOptionIds = new Set(
         optionMeta.filter((l) => l.isNestedKit === true).map((l) => l.catalogItemId)
       );
       const groupHasNestedPf = nestedOptionIds.size > 0 || target.isNestedKit === true;
+      const turningOn = multi ? target.included === false : true;
 
-      // Opciones hoja (TE-0014 / TE-0015): solo radio, sin inventar filas PF
+      function belongsToOptionTree(l, optionId) {
+        if (l.nestedRootParentId === optionId || l.nestedParentId === optionId) return true;
+        const gKey = String(l.componentGroupKey || '');
+        if (gKey.startsWith('nested:')) {
+          const parsed = parseNestedGroupKey(gKey);
+          if (parsed?.rootId === optionId || parsed?.nestId === optionId) return true;
+        }
+        if (l.installParentId === optionId) return true;
+        return false;
+      }
+
+      // MULTI hoja: checkbox 0..N
+      if (multi && !groupHasNestedPf) {
+        setLines((prev) =>
+          sortKitModalLines(
+            prev
+              .map((l) => {
+                if (l.optionGroupKey === optGroup && l.depRole === 'OPTION' && l.catalogItemId === selectedId) {
+                  return { ...l, included: turningOn };
+                }
+                if (!turningOn && l.installParentId === selectedId) return null;
+                return l;
+              })
+              .filter(Boolean)
+          )
+        );
+        if (turningOn && target.installFormsEnabled) {
+          (async () => {
+            const meta = await ensureInstallFormsMeta({ ...target, included: true });
+            const formId = meta?.selectedFormId;
+            if (formId) await applyInstallFormForParent({ ...target, included: true }, formId);
+          })();
+        }
+        return;
+      }
+
+      // MULTI PF anidados: varios stubs nested a la vez
+      if (multi && groupHasNestedPf) {
+        if (!turningOn) {
+          const cleared = lines
+            .map((l) => {
+              if (l.optionGroupKey === optGroup && l.depRole === 'OPTION' && l.catalogItemId === selectedId) {
+                return {
+                  ...l,
+                  included: false,
+                  nestedConfigured: false,
+                  nestedBlockStub: false,
+                  nestedDefault: false,
+                };
+              }
+              return l;
+            })
+            .filter((l) => !belongsToOptionTree(l, selectedId) || (l.catalogItemId === selectedId && l.isNestedKit));
+          setLines(sortKitModalLines(cleared));
+          return;
+        }
+
+        const switched = lines.map((l) => {
+          if (l.optionGroupKey === optGroup && l.depRole === 'OPTION' && l.catalogItemId === selectedId) {
+            return { ...l, included: true };
+          }
+          return l;
+        });
+
+        let withSiblings = switched;
+        for (const opt of optionMeta) {
+          if (!opt.isNestedKit) continue;
+          const hasRow = withSiblings.some(
+            (l) => l.catalogItemId === opt.catalogItemId && l.isNestedKit
+          );
+          if (hasRow) continue;
+          withSiblings = [
+            ...withSiblings,
+            {
+              ...opt,
+              included: false,
+              isNestedKit: true,
+              nestedConfigured: false,
+              nestedBlockStub: false,
+              unitPrice: Number(opt.unitPrice) || 0,
+            },
+          ];
+        }
+
+        if (target.isNestedKit) {
+          (async () => {
+            try {
+              setNestedBusy(true);
+              const expanded = await expandOpaqueNestedLine(
+                { ...target, included: true, nestedConfigured: false, nestedBlockStub: false },
+                key,
+                withSiblings
+              );
+              setLines(expanded);
+            } catch (e) {
+              setPickErr(e.message || 'No se pudo cargar la opción del producto final.');
+              setLines(sortKitModalLines(withSiblings));
+            } finally {
+              setNestedBusy(false);
+            }
+          })();
+          return;
+        }
+        setLines(sortKitModalLines(withSiblings));
+        if (target.installFormsEnabled) {
+          (async () => {
+            const meta = await ensureInstallFormsMeta({ ...target, included: true });
+            const formId = meta?.selectedFormId;
+            if (formId) await applyInstallFormForParent({ ...target, included: true }, formId);
+          })();
+        }
+        return;
+      }
+
+      // SINGLE hoja (TE-*): radio, sin inventar filas PF
       if (!groupHasNestedPf) {
         setLines((prev) =>
           sortKitModalLines(
@@ -1139,7 +1269,6 @@ export function KitInstanceModal({
             };
           }
           if (l.optionGroupKey === optGroup && l.depRole === 'OPTION' && !l.isNestedKit) {
-            // No debe haber hojas OPTION en grupo de PF; si quedan, alinear included
             return { ...l, included: l.catalogItemId === selectedId };
           }
           if (
@@ -1158,7 +1287,6 @@ export function KitInstanceModal({
         })
         .filter(Boolean)
         .filter((l) => {
-          // Contenido colgado del PF opción (directo o anidado más profundo)
           if (l.nestedRootParentId && nestedOptionIds.has(l.nestedRootParentId)) {
             return l.nestedRootParentId === selectedId;
           }
@@ -1173,7 +1301,6 @@ export function KitInstanceModal({
           return true;
         });
 
-      // Reponer solo PF anidados no elegidos (nunca ítems hoja como TE-*)
       let withSiblings = switched;
       for (const opt of optionMeta) {
         if (!opt.isNestedKit) continue;
@@ -1195,7 +1322,6 @@ export function KitInstanceModal({
         ];
       }
 
-      // Siempre re-expandir el PF opción elegido para que cambien sus anidados
       if (target.isNestedKit) {
         (async () => {
           try {
@@ -1745,8 +1871,7 @@ export function KitInstanceModal({
           return;
         }
       }
-      // Solo radios del nivel actual (opt:* / stubs PF). Ignorar hojas nested
-      // (p.ej. 2 subcapítulos bajo PF-0018 no son opciones de «SISTEMA BLAST CHILLER»).
+      // Opciones del nivel actual (opt:* / stubs PF). Ignorar hojas nested.
       const groups = new Map();
       for (const l of working) {
         if (l.depRole !== 'OPTION' || !l.optionGroupKey) continue;
@@ -1768,23 +1893,25 @@ export function KitInstanceModal({
         const selectedOptIds = [...byId.values()]
           .filter((l) => l.included !== false)
           .map((l) => l.catalogItemId);
-        if (selectedOptIds.length !== 1) {
+        const multi = isMultiOptionGroup(opts);
+        if (!multi && selectedOptIds.length !== 1) {
           setPickErr(`Seleccione exactamente una opción en «${opts[0]?.optionGroupLabel || gKey}».`);
           return;
         }
-        const selectedId = selectedOptIds[0];
-        const sel = byId.get(selectedId);
-        if (sel?.isNestedKit) {
-          const hasLeaves = selected.some((s) => {
-            if (s.nestedRootParentId === selectedId || s.nestedParentId === selectedId) return true;
-            const gk = String(s.componentGroupKey || '');
-            return gk === `nested:${selectedId}` || gk.startsWith(`nested:${selectedId}/`);
-          });
-          if (!hasLeaves && sel.nestedConfigured !== true && !sel.nestedBlockStub) {
-            setPickErr(
-              `Configure el producto final anidado ${sel.codigo || ''} para fijar su precio.`
-            );
-            return;
+        for (const selectedId of selectedOptIds) {
+          const sel = byId.get(selectedId);
+          if (sel?.isNestedKit) {
+            const hasLeaves = selected.some((s) => {
+              if (s.nestedRootParentId === selectedId || s.nestedParentId === selectedId) return true;
+              const gk = String(s.componentGroupKey || '');
+              return gk === `nested:${selectedId}` || gk.startsWith(`nested:${selectedId}/`);
+            });
+            if (!hasLeaves && sel.nestedConfigured !== true && !sel.nestedBlockStub) {
+              setPickErr(
+                `Configure el producto final anidado ${sel.codigo || ''} para fijar su precio.`
+              );
+              return;
+            }
           }
         }
         for (const o of byId.values()) {
@@ -2140,11 +2267,13 @@ export function KitInstanceModal({
                   (!prev ||
                     prev.depRole !== 'OPTION' ||
                     prev.optionGroupKey !== optGroupKey);
-                const optGroupCount = optGroupKey
+                const optGroupOpts = optGroupKey
                   ? lines.filter(
                       (x) => x.depRole === 'OPTION' && x.optionGroupKey === optGroupKey
-                    ).length
-                  : 0;
+                    )
+                  : [];
+                const optGroupCount = optGroupOpts.length;
+                const optGroupMulti = isMultiOptionGroup(optGroupOpts.length ? optGroupOpts : l);
                 const optGroupLabel =
                   l.optionGroupLabel || l.componentGroupLabel || 'Grupo de opción';
                 return (
@@ -2156,7 +2285,9 @@ export function KitInstanceModal({
                             <span>
                               {optGroupLabel}
                               <span className="tag" style={{ marginLeft: 8, fontSize: 9 }}>
-                                radio · 1 de {optGroupCount}
+                                {optGroupMulti
+                                  ? `multiopción · 0–${optGroupCount} de ${optGroupCount}`
+                                  : `radio · 1 de ${optGroupCount}`}
                               </span>
                             </span>
                           </div>
@@ -2293,12 +2424,16 @@ export function KitInstanceModal({
                           <input type="checkbox" checked disabled title="Componente fijo" />
                         ) : isOptRow ? (
                           <input
-                            type="radio"
-                            name={`kit-opt-${l.optionGroupKey}`}
+                            type={optGroupMulti ? 'checkbox' : 'radio'}
+                            name={optGroupMulti ? undefined : `kit-opt-${l.optionGroupKey}`}
                             checked={l.included !== false}
                             disabled={busy || nestedBusy}
                             onChange={() => toggleLine(key)}
-                            title="Elegir este producto final"
+                            title={
+                              optGroupMulti
+                                ? 'Incluir o quitar esta opción (0…N)'
+                                : 'Elegir este producto final'
+                            }
                           />
                         ) : (
                           <input

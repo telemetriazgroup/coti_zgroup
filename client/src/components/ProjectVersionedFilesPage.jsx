@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api, getBlob, postFormDataWithProgress } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
-import { canWriteProjects, hasAdminPanelAccess, isAdmin } from '../lib/userRoles';
+import { canWriteProjects, hasAdminPanelAccess, isAdmin, isSuperuser } from '../lib/userRoles';
 import { Modal } from './Modal';
 import { ProjectWorkNav } from './ProjectWorkNav';
 import { QuotationStatusFlow } from './QuotationStatusFlow';
@@ -49,6 +49,7 @@ export function ProjectVersionedFilesPage({
   const canWrite = canWriteProjects(user);
   const canManageFiles = manageMode === 'adminOnly' ? isAdmin(user) : canWrite;
   const canSeeHistory = hasAdminPanelAccess(user);
+  const superuser = isSuperuser(user);
   const viewerMode = user?.role === 'VIEWER';
 
   const [project, setProject] = useState(null);
@@ -337,7 +338,7 @@ export function ProjectVersionedFilesPage({
                       <button type="button" className="btn-link mono" onClick={() => downloadFile(file)}>
                         Descargar
                       </button>
-                      {canManageFiles && (
+                      {canManageFiles && (!file.isCurrent || superuser) && (
                         <button
                           type="button"
                           className="btn-link btn-link--danger mono"

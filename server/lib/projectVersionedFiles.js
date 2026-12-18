@@ -307,6 +307,12 @@ function createVersionedFileRouter(opts) {
           return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: notFoundMessage } });
         }
         const row = rows[0];
+        if (row.is_current && !isSuperuser(req.user)) {
+          return res.status(403).json({
+            success: false,
+            error: { code: 'FORBIDDEN', message: 'Solo el SUPERUSER puede eliminar la versión actual' },
+          });
+        }
         await storage.deleteObject(row.s3_key);
         const client = await pool.connect();
         try {

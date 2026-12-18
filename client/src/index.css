@@ -5074,6 +5074,11 @@ select.form-input {
   flex: 1 1 220px;
   max-width: 360px;
 }
+.catalog-deps-editor__group-mode {
+  max-width: 140px;
+  font-size: 11px;
+  padding: 4px 8px;
+}
 .catalog-deps-editor__group-meta {
   font-size: 10px;
 }

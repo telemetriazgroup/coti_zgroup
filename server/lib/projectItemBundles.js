@@ -347,7 +347,10 @@ async function fetchBundleEditPayload(projectId, bundleId, client = null) {
       continue;
     }
 
-    // OPTION KIT: siempre stub de radio (como al agregar); included si hay hojas
+    const optionGroupSelection =
+      String(dep.optionGroupSelection || 'SINGLE').toUpperCase() === 'MULTI' ? 'MULTI' : 'SINGLE';
+
+    // OPTION KIT: stub (radio o multi); included si hay hojas / fila previa
     if (dep.child?.isKit && role === 'OPTION' && isBuilderDep) {
       if (existing) usedTemplateRowIds.add(existing.id);
       const selected = hasNestedExpansion || (existing && existing.included !== false);
@@ -366,6 +369,7 @@ async function fetchBundleEditPayload(projectId, bundleId, client = null) {
         optionGroupKey: dep.optionGroupKey || null,
         optionGroupLabel: dep.optionGroupLabel || null,
         optionGroupSort: Number(dep.optionGroupSort) || 0,
+        optionGroupSelection,
         isNestedKit: true,
         nestedConfigured: Boolean(hasNestedExpansion),
         nestedBlockStub: Boolean(hasNestedExpansion),
@@ -378,7 +382,17 @@ async function fetchBundleEditPayload(projectId, bundleId, client = null) {
 
     if (existing) {
       usedTemplateRowIds.add(existing.id);
-      lines.push(mapCompRowToLine(existing, { fromTemplate: true }));
+      const mapped = mapCompRowToLine(existing, { fromTemplate: true });
+      if (isBuilderDep && role === 'OPTION') {
+        mapped.depRole = 'OPTION';
+        mapped.optionGroupKey = dep.optionGroupKey || null;
+        mapped.optionGroupLabel = dep.optionGroupLabel || null;
+        mapped.optionGroupSort = Number(dep.optionGroupSort) || 0;
+        mapped.optionGroupSelection = optionGroupSelection;
+      } else if (isBuilderDep && role === 'FIXED') {
+        mapped.depRole = 'FIXED';
+      }
+      lines.push(mapped);
     } else {
       lines.push({
         catalogItemId: dep.childItemId,
@@ -394,6 +408,8 @@ async function fetchBundleEditPayload(projectId, bundleId, client = null) {
         depRole: role,
         optionGroupKey: dep.optionGroupKey || null,
         optionGroupLabel: dep.optionGroupLabel || null,
+        optionGroupSort: Number(dep.optionGroupSort) || 0,
+        optionGroupSelection: role === 'OPTION' ? optionGroupSelection : 'SINGLE',
         componentGroupKey:
           isBuilderDep && role === 'OPTION' && dep.optionGroupKey
             ? `opt:${dep.optionGroupKey}`
@@ -534,6 +550,17 @@ async function fetchBundleEditPayload(projectId, bundleId, client = null) {
         : isNestedLeaf
           ? null
           : dep?.optionGroupLabel || line.optionGroupLabel || null,
+      optionGroupSelection: keepOptionStub
+        ? String(line.optionGroupSelection || dep?.optionGroupSelection || 'SINGLE').toUpperCase() ===
+          'MULTI'
+          ? 'MULTI'
+          : 'SINGLE'
+        : isNestedLeaf
+          ? undefined
+          : String(dep?.optionGroupSelection || line.optionGroupSelection || 'SINGLE').toUpperCase() ===
+              'MULTI'
+            ? 'MULTI'
+            : 'SINGLE',
     });
   }
 

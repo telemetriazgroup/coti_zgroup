@@ -480,11 +480,12 @@ async function importSystemData(payload, { mode = 'merge', keepUserId = null } =
           await client.query(
             `INSERT INTO catalog_item_dependencies (
                id, parent_item_id, child_item_id, qty, sort_order,
-               dep_role, option_group_key, option_group_label, option_group_sort, is_default, created_at
+               dep_role, option_group_key, option_group_label, option_group_sort,
+               option_group_selection, is_default, created_at
              )
              VALUES (
                COALESCE($1::uuid, uuid_generate_v4()), $2, $3, $4, $5,
-               $6, $7, $8, $9, $10, $11
+               $6, $7, $8, $9, $10, $11, $12
              )
              ON CONFLICT (parent_item_id, child_item_id) DO UPDATE SET
                qty = EXCLUDED.qty,
@@ -493,6 +494,7 @@ async function importSystemData(payload, { mode = 'merge', keepUserId = null } =
                option_group_key = EXCLUDED.option_group_key,
                option_group_label = EXCLUDED.option_group_label,
                option_group_sort = EXCLUDED.option_group_sort,
+               option_group_selection = EXCLUDED.option_group_selection,
                is_default = EXCLUDED.is_default`,
             [
               row.id || null,
@@ -508,6 +510,10 @@ async function importSystemData(payload, { mode = 'merge', keepUserId = null } =
                 : row.optionGroupSort != null
                   ? row.optionGroupSort
                   : 0,
+              String(row.option_group_selection || row.optionGroupSelection || 'SINGLE').toUpperCase() ===
+              'MULTI'
+                ? 'MULTI'
+                : 'SINGLE',
               row.is_default === true || row.isDefault === true,
               row.created_at || new Date(),
             ]

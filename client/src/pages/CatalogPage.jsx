@@ -40,6 +40,8 @@ function mapDepToForm(d) {
     optionGroupKey: d.optionGroupKey || '',
     optionGroupLabel: d.optionGroupLabel || '',
     optionGroupSort: String(d.optionGroupSort ?? 0),
+    optionGroupSelection:
+      String(d.optionGroupSelection || 'SINGLE').toUpperCase() === 'MULTI' ? 'MULTI' : 'SINGLE',
     isDefault: d.isDefault === true,
     childInstallFormId: d.childInstallFormId || '',
   };
@@ -54,6 +56,10 @@ function mapDepToPayload(d) {
     optionGroupKey: role === 'OPTION' ? d.optionGroupKey || null : null,
     optionGroupLabel: role === 'OPTION' ? d.optionGroupLabel || null : null,
     optionGroupSort: role === 'OPTION' ? Number(d.optionGroupSort) || 0 : 0,
+    optionGroupSelection:
+      role === 'OPTION' && String(d.optionGroupSelection || 'SINGLE').toUpperCase() === 'MULTI'
+        ? 'MULTI'
+        : 'SINGLE',
     isDefault: role === 'OPTION' && d.isDefault === true,
     childInstallFormId: d.childInstallFormId || null,
   };
@@ -448,6 +454,10 @@ export function CatalogPage() {
       optionGroupKey: d.role === 'OPTION' ? d.optionGroupKey || '' : '',
       optionGroupLabel: d.role === 'OPTION' ? d.optionGroupLabel || '' : '',
       optionGroupSort: d.role === 'OPTION' ? String(d.optionGroupSort ?? 0) : '0',
+      optionGroupSelection:
+        d.role === 'OPTION' && String(d.optionGroupSelection || 'SINGLE').toUpperCase() === 'MULTI'
+          ? 'MULTI'
+          : 'SINGLE',
       isDefault: d.role === 'OPTION' && d.isDefault === true,
       childInstallFormId: d.childInstallFormId || '',
     }));
@@ -1529,6 +1539,10 @@ export function CatalogPage() {
                     unitPriceMax: isKitChild && it?.unitPrice != null ? Number(it.unitPrice) : null,
                     role: d.role || 'OPTION',
                     optionGroupKey: d.optionGroupKey || null,
+                    optionGroupSelection:
+                      String(d.optionGroupSelection || 'SINGLE').toUpperCase() === 'MULTI'
+                        ? 'MULTI'
+                        : 'SINGLE',
                     isDefault: d.isDefault === true,
                     isKit: isKitChild,
                   };
@@ -1656,6 +1670,7 @@ export function CatalogPage() {
                                       optionGroupKey: '',
                                       optionGroupLabel: '',
                                       optionGroupSort: '0',
+                                      optionGroupSelection: 'SINGLE',
                                       isDefault: false,
                                     }
                                   : {
@@ -1664,6 +1679,7 @@ export function CatalogPage() {
                                       optionGroupKey: '',
                                       optionGroupLabel: '',
                                       optionGroupSort: '0',
+                                      optionGroupSelection: 'SINGLE',
                                       isDefault: false,
                                     }
                               ),

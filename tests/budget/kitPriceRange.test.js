@@ -1,13 +1,14 @@
-const assert = require('node:assert');
-const {
+import { describe, it } from 'vitest';
+import assert from 'node:assert';
+import {
   computeKitPriceRange,
   computeKitPriceRangeRecursive,
   selectDefaultDeps,
   expandDefaultLeaves,
   computeKitDefaultPrice,
   formatKitPriceRange,
-} = require('../../shared/kitPriceRange.cjs');
-const { validateKitSelection } = require('../../server/lib/catalogKit');
+} from '../../shared/kitPriceRange.cjs';
+import { validateKitSelection } from '../../server/lib/catalogKit.js';
 
 describe('kitPriceRange', () => {
   it('legacy: min = más barato, max = suma (200 a 900)', () => {
@@ -24,7 +25,7 @@ describe('kitPriceRange', () => {
     assert.strictEqual(range.priceDisplay, 'RANGE');
   });
 
-  it('builder: fijos + min/max por grupo', () => {
+  it('builder SINGLE: fijos + min/max por grupo', () => {
     const range = computeKitPriceRange(
       [
         { qty: 1, unitPrice: 100, role: 'FIXED' },
@@ -37,6 +38,45 @@ describe('kitPriceRange', () => {
     );
     assert.strictEqual(range.min, 100 + 50 + 200);
     assert.strictEqual(range.max, 100 + 80 + 400);
+  });
+
+  it('builder MULTI: min = fijos (0 opciones); max = fijos + suma del grupo', () => {
+    const range = computeKitPriceRange(
+      [
+        { qty: 1, unitPrice: 100, role: 'FIXED' },
+        {
+          qty: 1,
+          unitPrice: 50,
+          role: 'OPTION',
+          optionGroupKey: 'extras',
+          optionGroupSelection: 'MULTI',
+        },
+        {
+          qty: 1,
+          unitPrice: 80,
+          role: 'OPTION',
+          optionGroupKey: 'extras',
+          optionGroupSelection: 'MULTI',
+        },
+        {
+          qty: 1,
+          unitPrice: 200,
+          role: 'OPTION',
+          optionGroupKey: 'cpu',
+          optionGroupSelection: 'SINGLE',
+        },
+        {
+          qty: 1,
+          unitPrice: 400,
+          role: 'OPTION',
+          optionGroupKey: 'cpu',
+          optionGroupSelection: 'SINGLE',
+        },
+      ],
+      'BUILDER'
+    );
+    assert.strictEqual(range.min, 100 + 200);
+    assert.strictEqual(range.max, 100 + 50 + 80 + 400);
   });
 
   it('formatea rango', () => {
@@ -128,6 +168,63 @@ describe('selectDefaultDeps / expandDefaultLeaves', () => {
     assert.strictEqual(sel[0].childItemId, 'b');
   });
 
+  it('MULTI: selecciona todas las isDefault (puede ser 0)', () => {
+    const none = selectDefaultDeps(
+      [
+        {
+          childItemId: 'a',
+          role: 'OPTION',
+          optionGroupKey: 'g',
+          optionGroupSelection: 'MULTI',
+          unitPrice: 10,
+        },
+        {
+          childItemId: 'b',
+          role: 'OPTION',
+          optionGroupKey: 'g',
+          optionGroupSelection: 'MULTI',
+          unitPrice: 20,
+        },
+      ],
+      'BUILDER'
+    );
+    assert.strictEqual(none.length, 0);
+
+    const both = selectDefaultDeps(
+      [
+        {
+          childItemId: 'a',
+          role: 'OPTION',
+          optionGroupKey: 'g',
+          optionGroupSelection: 'MULTI',
+          isDefault: true,
+          unitPrice: 10,
+        },
+        {
+          childItemId: 'b',
+          role: 'OPTION',
+          optionGroupKey: 'g',
+          optionGroupSelection: 'MULTI',
+          isDefault: true,
+          unitPrice: 20,
+        },
+        {
+          childItemId: 'c',
+          role: 'OPTION',
+          optionGroupKey: 'g',
+          optionGroupSelection: 'MULTI',
+          unitPrice: 30,
+        },
+      ],
+      'BUILDER'
+    );
+    assert.strictEqual(both.length, 2);
+    assert.deepStrictEqual(
+      both.map((d) => d.childItemId).sort(),
+      ['a', 'b']
+    );
+  });
+
   it('DPF-0001 default leaves: pad + 4070 + paste', () => {
     const { total, leaves } = computeKitDefaultPrice(gpuModule, 'BUILDER');
     assert.strictEqual(leaves.length, 3);
@@ -188,7 +285,7 @@ describe('validateKitSelection', () => {
     assert.strictEqual(r.code, 'KIT_EMPTY_SELECTION');
   });
 
-  it('builder exige una opción por grupo', () => {
+  it('builder SINGLE exige una opción por grupo', () => {
     const deps = [
       { childItemId: 'f1', role: 'FIXED', child: { codigo: 'F1', isKit: false } },
       {
@@ -196,6 +293,7 @@ describe('validateKitSelection', () => {
         role: 'OPTION',
         optionGroupKey: 'ram',
         optionGroupLabel: 'RAM',
+        optionGroupSelection: 'SINGLE',
         child: { codigo: 'A', isKit: false },
       },
       {
@@ -203,6 +301,7 @@ describe('validateKitSelection', () => {
         role: 'OPTION',
         optionGroupKey: 'ram',
         optionGroupLabel: 'RAM',
+        optionGroupSelection: 'SINGLE',
         child: { codigo: 'B', isKit: false },
       },
     ];
@@ -227,6 +326,45 @@ describe('validateKitSelection', () => {
       deps
     );
     assert.strictEqual(ok.ok, true);
+  });
+
+  it('builder MULTI permite 0..N opciones', () => {
+    const deps = [
+      { childItemId: 'f1', role: 'FIXED', child: { codigo: 'F1', isKit: false } },
+      {
+        childItemId: 'a',
+        role: 'OPTION',
+        optionGroupKey: 'extras',
+        optionGroupLabel: 'Extras',
+        optionGroupSelection: 'MULTI',
+        child: { codigo: 'A', isKit: false },
+      },
+      {
+        childItemId: 'b',
+        role: 'OPTION',
+        optionGroupKey: 'extras',
+        optionGroupLabel: 'Extras',
+        optionGroupSelection: 'MULTI',
+        child: { codigo: 'B', isKit: false },
+      },
+    ];
+    const none = validateKitSelection(
+      { kit_config_mode: 'BUILDER' },
+      [{ catalogItemId: 'f1', included: true }],
+      deps
+    );
+    assert.strictEqual(none.ok, true);
+
+    const both = validateKitSelection(
+      { kit_config_mode: 'BUILDER' },
+      [
+        { catalogItemId: 'f1', included: true },
+        { catalogItemId: 'a', included: true },
+        { catalogItemId: 'b', included: true },
+      ],
+      deps
+    );
+    assert.strictEqual(both.ok, true);
   });
 
   it('builder exige configurar PF anidado fijo', () => {

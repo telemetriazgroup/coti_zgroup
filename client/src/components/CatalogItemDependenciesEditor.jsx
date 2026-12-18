@@ -3,7 +3,7 @@ import { SearchableSelect } from './SearchableSelect';
 import { CatalogNestedKitConfigModal } from './CatalogNestedKitConfigModal';
 import { computeKitPriceRangeRecursive, formatKitPriceRange } from '@shared/kitPriceRange.cjs';
 
-function emptyRow(role = 'OPTION') {
+function emptyRow(role = 'OPTION', selection = 'SINGLE') {
   return {
     childItemId: '',
     qty: '1',
@@ -11,9 +11,18 @@ function emptyRow(role = 'OPTION') {
     optionGroupKey: '',
     optionGroupLabel: '',
     optionGroupSort: '0',
+    optionGroupSelection: selection === 'MULTI' ? 'MULTI' : 'SINGLE',
     isDefault: false,
     childInstallFormId: '',
   };
+}
+
+function groupSelectionOf(rowsInGroup) {
+  return rowsInGroup.some(
+    ({ r }) => String(r.optionGroupSelection || 'SINGLE').toUpperCase() === 'MULTI'
+  )
+    ? 'MULTI'
+    : 'SINGLE';
 }
 
 function emptyGroup() {
@@ -218,6 +227,8 @@ export function CatalogItemDependenciesEditor({
           installFormsEnabled: hasForms,
           role: r.role || 'OPTION',
           optionGroupKey: r.optionGroupKey || null,
+          optionGroupSelection:
+            String(r.optionGroupSelection || 'SINGLE').toUpperCase() === 'MULTI' ? 'MULTI' : 'SINGLE',
           isDefault: r.isDefault === true,
           isKit,
           codigo: it?.codigo,
@@ -233,13 +244,35 @@ export function CatalogItemDependenciesEditor({
   }
 
   function addRow(role = 'OPTION', groupMeta = null) {
-    const row = emptyRow(role);
+    const row = emptyRow(role, groupMeta?.selection || 'SINGLE');
     if (groupMeta) {
       row.optionGroupKey = groupMeta.key;
       row.optionGroupLabel = groupMeta.label;
       row.optionGroupSort = String(groupMeta.sort ?? 0);
+      row.optionGroupSelection = groupMeta.selection === 'MULTI' ? 'MULTI' : 'SINGLE';
     }
     onChange([...rows, row]);
+  }
+
+  function setGroupSelection(groupKey, selection) {
+    const mode = selection === 'MULTI' ? 'MULTI' : 'SINGLE';
+    let keptDefault = false;
+    const next = rows.map((row) => {
+      if ((row.role || 'OPTION') !== 'OPTION' || row.optionGroupKey !== groupKey) return row;
+      const patched = { ...row, optionGroupSelection: mode };
+      if (mode === 'SINGLE' && patched.isDefault) {
+        if (keptDefault) patched.isDefault = false;
+        else keptDefault = true;
+      }
+      return patched;
+    });
+    if (mode === 'SINGLE' && !keptDefault) {
+      const firstIdx = next.findIndex(
+        (row) => (row.role || 'OPTION') === 'OPTION' && row.optionGroupKey === groupKey
+      );
+      if (firstIdx >= 0) next[firstIdx] = { ...next[firstIdx], isDefault: true };
+    }
+    onChange(next);
   }
 
   function removeRow(idx) {
@@ -270,13 +303,18 @@ export function CatalogItemDependenciesEditor({
 
   const missingDefaultGroups = useMemo(() => {
     if (!builder) return [];
-    return optionGroups.filter((g) => g.rows.length > 0 && !g.rows.some(({ r }) => r.isDefault === true));
+    return optionGroups.filter((g) => {
+      if (!g.rows.length) return false;
+      if (groupSelectionOf(g.rows) === 'MULTI') return false;
+      return !g.rows.some(({ r }) => r.isDefault === true);
+    });
   }, [builder, optionGroups]);
 
-  function renderRow({ r, idx }, { n, radioGroup = null } = {}) {
+  function renderRow({ r, idx }, { n, optionGroup = null, selection = 'SINGLE' } = {}) {
     const basePrice = itemPrice(catalogItems, r.childItemId);
     const qty = parseFloat(String(r.qty).replace(',', '.')) || 0;
-    const hasRadio = radioGroup != null;
+    const hasDefaultControl = optionGroup != null;
+    const multi = selection === 'MULTI';
     const childIt = r.childItemId ? findCatalogItem(r.childItemId) : null;
     const childIsKit = childIt?.isKit === true;
     const formsEntry = r.childItemId ? formsCache[r.childItemId] : null;
@@ -296,7 +334,7 @@ export function CatalogItemDependenciesEditor({
         key={idx}
         className={
           'catalog-deps-editor__row' +
-          (hasRadio ? ' catalog-deps-editor__row--with-default' : '') +
+          (hasDefaultControl ? ' catalog-deps-editor__row--with-default' : '') +
           (childIsKit ? ' catalog-deps-editor__row--nested-kit' : '') +
           (hasForms ? ' catalog-deps-editor__row--with-form' : '')
         }
@@ -304,18 +342,25 @@ export function CatalogItemDependenciesEditor({
         <span className="catalog-deps-editor__num mono" title={`#${n}`}>
           {n}
         </span>
-        {hasRadio && (
-          <label className="catalog-deps-editor__default" title="Opción preseleccionada">
+        {hasDefaultControl && (
+          <label
+            className="catalog-deps-editor__default"
+            title={multi ? 'Opción preseleccionada (multi)' : 'Opción preseleccionada'}
+          >
             <input
-              type="radio"
-              name={`kit-default-${radioGroup}`}
+              type={multi ? 'checkbox' : 'radio'}
+              name={multi ? undefined : `kit-default-${optionGroup}`}
               checked={r.isDefault === true}
               disabled={disabled}
               onChange={() => {
+                if (multi) {
+                  updateRow(idx, { isDefault: !r.isDefault });
+                  return;
+                }
                 const next = rows.map((row, i) => ({
                   ...row,
                   isDefault:
-                    (row.role || 'OPTION') === 'OPTION' && row.optionGroupKey === radioGroup
+                    (row.role || 'OPTION') === 'OPTION' && row.optionGroupKey === optionGroup
                       ? i === idx
                       : row.isDefault,
                 }));
@@ -539,7 +584,7 @@ export function CatalogItemDependenciesEditor({
             Grupos de opción
           </span>
           <span className="muted mono" style={{ fontSize: 11 }}>
-            El comercial elige una opción por grupo
+            Radio: una opción. Multiopción: ninguna, una o varias.
           </span>
         </div>
         {optionGroups.length === 0 ? (
@@ -548,48 +593,67 @@ export function CatalogItemDependenciesEditor({
             alternativas.
           </p>
         ) : (
-          optionGroups.map((g) => (
-            <div key={g.key} className="catalog-deps-editor__group">
-              <div className="catalog-deps-editor__group-head">
-                <input
-                  className="form-input mono catalog-deps-editor__group-name"
-                  value={g.label === '_ungrouped' ? '' : g.label}
-                  disabled={disabled}
-                  placeholder="Nombre del grupo (ej. MEMORIA RAM)"
-                  onChange={(e) => {
-                    const label = e.target.value;
-                    const next = rows.map((row) =>
-                      row.optionGroupKey === g.key ? { ...row, optionGroupLabel: label } : row
-                    );
-                    onChange(next);
-                  }}
-                />
-                <span className="muted mono catalog-deps-editor__group-meta">
-                  radio · 1 de {g.rows.length}
-                </span>
+          optionGroups.map((g) => {
+            const selection = groupSelectionOf(g.rows);
+            const multi = selection === 'MULTI';
+            return (
+              <div key={g.key} className="catalog-deps-editor__group">
+                <div className="catalog-deps-editor__group-head">
+                  <input
+                    className="form-input mono catalog-deps-editor__group-name"
+                    value={g.label === '_ungrouped' ? '' : g.label}
+                    disabled={disabled}
+                    placeholder="Nombre del grupo (ej. MEMORIA RAM)"
+                    onChange={(e) => {
+                      const label = e.target.value;
+                      const next = rows.map((row) =>
+                        row.optionGroupKey === g.key ? { ...row, optionGroupLabel: label } : row
+                      );
+                      onChange(next);
+                    }}
+                  />
+                  <select
+                    className="form-input mono catalog-deps-editor__group-mode"
+                    value={selection}
+                    disabled={disabled}
+                    title="Modo de selección del grupo"
+                    onChange={(e) => setGroupSelection(g.key, e.target.value)}
+                  >
+                    <option value="SINGLE">Una opción</option>
+                    <option value="MULTI">Multiopción</option>
+                  </select>
+                  <span className="muted mono catalog-deps-editor__group-meta">
+                    {multi
+                      ? `multiopción · 0–${g.rows.length} de ${g.rows.length}`
+                      : `radio · 1 de ${g.rows.length}`}
+                  </span>
+                </div>
+                <div className="catalog-deps-editor__list-scroll">
+                  <ul className="catalog-deps-editor__list">
+                    {g.rows.map((entry, i) =>
+                      renderRow(entry, { n: i + 1, optionGroup: g.key, selection })
+                    )}
+                  </ul>
+                </div>
+                {!disabled && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost mono catalog-deps-editor__add"
+                    onClick={() =>
+                      addRow('OPTION', {
+                        key: g.key,
+                        label: g.label === '_ungrouped' ? 'Grupo' : g.label,
+                        sort: g.sort,
+                        selection,
+                      })
+                    }
+                  >
+                    + Opción en este grupo
+                  </button>
+                )}
               </div>
-              <div className="catalog-deps-editor__list-scroll">
-                <ul className="catalog-deps-editor__list">
-                  {g.rows.map((entry, i) => renderRow(entry, { n: i + 1, radioGroup: g.key }))}
-                </ul>
-              </div>
-              {!disabled && (
-                <button
-                  type="button"
-                  className="btn btn-ghost mono catalog-deps-editor__add"
-                  onClick={() =>
-                    addRow('OPTION', {
-                      key: g.key,
-                      label: g.label === '_ungrouped' ? 'Grupo' : g.label,
-                      sort: g.sort,
-                    })
-                  }
-                >
-                  + Opción en este grupo
-                </button>
-              )}
-            </div>
-          ))
+            );
+          })
         )}
         {!disabled && (
           <button
@@ -597,7 +661,12 @@ export function CatalogItemDependenciesEditor({
             className="btn btn-ghost mono catalog-deps-editor__add"
             onClick={() => {
               const g = emptyGroup();
-              addRow('OPTION', { key: g.key, label: g.label, sort: optionGroups.length });
+              addRow('OPTION', {
+                key: g.key,
+                label: g.label,
+                sort: optionGroups.length,
+                selection: 'SINGLE',
+              });
             }}
           >
             + Agregar grupo de opciones
