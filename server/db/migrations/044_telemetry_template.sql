@@ -9,9 +9,6 @@ WHERE i.category_id = c.id
   AND (
     c.is_kit_category IS TRUE
     OR c.is_telemetry_category IS TRUE
-    OR EXISTS (
-      SELECT 1 FROM catalog_item_dependencies d WHERE d.parent_item_id = i.id
-    )
   );
 
 CREATE TABLE IF NOT EXISTS telemetry_template (

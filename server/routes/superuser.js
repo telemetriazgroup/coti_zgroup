@@ -138,6 +138,12 @@ router.post('/import/preview', receiveImportFile, async (req, res) => {
             mods.catalog_item_dependencies ||
             []
           ).length,
+          catalogInstallForms: (mods.catalogInstallForms || mods.catalog_install_forms || []).length,
+          telemetryTemplateLines: (
+            mods.telemetryTemplateLines ||
+            mods.telemetry_template_lines ||
+            []
+          ).length,
           projects: (mods.projects || []).length,
           projectItems: (mods.projectItems || []).length,
           projectBundles: (mods.projectBundles || []).length,

@@ -40,11 +40,11 @@ describe('prefijo TEL', () => {
 });
 
 describe('puede usar telemetría', () => {
-  it('solo permite hojas sin kit ni deps', () => {
+  it('permite ítems con dependencias; bloquea kit/PF y categoría TEL', () => {
     expect(canMarkTelemetryEligible({}).ok).toBe(true);
     expect(canMarkTelemetryEligible({ isKit: true }).ok).toBe(false);
     expect(canMarkTelemetryEligible({ isTelemetryCategory: true }).ok).toBe(false);
-    expect(canMarkTelemetryEligible({ dependencyCount: 2 }).ok).toBe(false);
+    expect(canMarkTelemetryEligible({ dependencyCount: 2 }).ok).toBe(true);
   });
 
   it('suma qty elegible del presupuesto incluyendo anidados y excluye telemetría', () => {
@@ -56,10 +56,12 @@ describe('puede usar telemetría', () => {
         { catalogItemId: 'other', qty: 9, included: true },
         { catalogItemId: 'sc', qty: 2, componentGroupKey: 'telemetry', included: true },
         { catalogItemId: 'sc', qty: 1, isNestedKit: true, included: true },
+        { catalogItemId: 'sc', qty: 2, isBundleHeader: true, bundleKind: 'INSTALL', included: true },
+        { catalogItemId: 'sc', qty: 8, isBundleHeader: true, bundleKind: 'KIT', included: true },
       ],
       eligible
     );
-    expect(n).toBe(4);
+    expect(n).toBe(6);
   });
 
   it('resuelve qty ONE / EQUIV / ZONE', () => {

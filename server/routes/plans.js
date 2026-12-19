@@ -8,7 +8,7 @@ const { logAuditEvent } = require('../middleware/audit');
 const { getClientIp } = require('../utils/ip');
 const { canReadProject, canWriteProject } = require('../utils/projectAccess');
 const { loadShareContext } = require('../utils/projectShare');
-const { isSuperuser, hasAdminPanelAccess } = require('../utils/userRoles');
+const { isSuperuser, isAdmin, hasAdminPanelAccess } = require('../utils/userRoles');
 const storage = require('../services/storage.service');
 
 const router = express.Router();
@@ -348,10 +348,10 @@ router.delete('/:id/plans/:planId', requireRole('ADMIN', 'SEMIADMIN', 'COMERCIAL
       return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Plano no encontrado' } });
     }
     const plan = rows[0];
-    if (plan.is_current && !isSuperuser(req.user)) {
+    if (plan.is_current && !isAdmin(req.user)) {
       return res.status(403).json({
         success: false,
-        error: { code: 'FORBIDDEN', message: 'Solo el SUPERUSER puede eliminar la versión actual' },
+        error: { code: 'FORBIDDEN', message: 'Solo ADMIN o SUPERUSER puede eliminar la versión actual' },
       });
     }
     const nombreOriginal = plan.nombre_original;

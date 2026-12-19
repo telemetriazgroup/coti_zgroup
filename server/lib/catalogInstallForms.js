@@ -102,7 +102,7 @@ async function setItemInstallForms(parentItemId, formsPayload, client = null) {
     }
 
     await c.query(
-      `UPDATE catalog_items SET install_forms_enabled = true, telemetry_eligible = false, updated_at = NOW()
+      `UPDATE catalog_items SET install_forms_enabled = true, updated_at = NOW()
        WHERE id = $1`,
       [parentItemId]
     );

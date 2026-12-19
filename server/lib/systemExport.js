@@ -7,60 +7,90 @@ const { resequenceProjectItems } = require('./projectItemBundles');
 
 const EXPORT_VERSION = 2;
 
+/**
+ * Orden FK-seguro del wipe en modo Reemplazar.
+ * Conserva filas SUPERUSER (email/clave/sesión). Borra acciones, catálogo y datos operativos.
+ */
+const WIPE_SQL = [
+  `DELETE FROM user_activity_log`,
+  `DELETE FROM project_audit_log`,
+  `DELETE FROM project_shares`,
+  `DELETE FROM admin_project_reviews`,
+  `DELETE FROM project_budget_revisions`,
+  `DELETE FROM project_budget_snapshots`,
+  `DELETE FROM project_finance_edits`,
+  `DELETE FROM project_price_approval_requests`,
+  `DELETE FROM project_contract_conditions`,
+  `DELETE FROM project_contract_terms`,
+  `DELETE FROM project_htmls`,
+  `DELETE FROM project_quotes`,
+  `DELETE FROM project_svgs`,
+  `DELETE FROM project_plans`,
+  `DELETE FROM project_items`,
+  `DELETE FROM project_item_bundles`,
+  `DELETE FROM projects`,
+  `DELETE FROM catalog_item_requests`,
+  `DELETE FROM catalog_kit_regularize_log`,
+  `DELETE FROM catalog_change_log`,
+  `DELETE FROM telemetry_template_lines`,
+  `UPDATE telemetry_template SET updated_by = NULL`,
+  `DELETE FROM catalog_item_dependencies`,
+  `DELETE FROM catalog_install_forms`,
+  `DELETE FROM catalog_intl_price_group_items`,
+  `DELETE FROM catalog_intl_price_groups`,
+  `DELETE FROM catalog_items`,
+  `DELETE FROM catalog_categories`,
+  `DELETE FROM client_change_log`,
+  `DELETE FROM odoo_outbox`,
+  `DELETE FROM clients`,
+  `DELETE FROM odoo_sync_locks`,
+  `DELETE FROM odoo_partners`,
+  `DELETE FROM odoo_sync_state`,
+  `DELETE FROM admin_commercial_assignments`,
+  `DELETE FROM admin_group_members`,
+  `DELETE FROM admin_groups`,
+  `DELETE FROM login_lockouts WHERE user_id IS NULL OR user_id NOT IN (SELECT id FROM users WHERE role = 'SUPERUSER')`,
+  `DELETE FROM refresh_tokens WHERE user_id NOT IN (SELECT id FROM users WHERE role = 'SUPERUSER')`,
+  `DELETE FROM employees WHERE user_id IS NULL OR user_id NOT IN (SELECT id FROM users WHERE role = 'SUPERUSER')`,
+  `UPDATE users SET created_by = NULL WHERE role <> 'SUPERUSER'`,
+  `DELETE FROM users WHERE role <> 'SUPERUSER'`,
+];
+
+let savepointSeq = 0;
+
+/** Un error SQL aborta toda la transacción; SAVEPOINT permite seguir. */
+async function withSavepoint(client, fn) {
+  const name = `imp_sp_${++savepointSeq}`;
+  await client.query(`SAVEPOINT ${name}`);
+  try {
+    const result = await fn();
+    await client.query(`RELEASE SAVEPOINT ${name}`);
+    return result;
+  } catch (err) {
+    await client.query(`ROLLBACK TO SAVEPOINT ${name}`);
+    throw err;
+  }
+}
+
 async function deleteFrom(client, sql, params) {
   try {
-    await client.query(sql, params);
+    await withSavepoint(client, () => client.query(sql, params));
   } catch (err) {
     if (err.code === '42P01') return;
     throw err;
   }
 }
 
+function existingFormId(formIds, id) {
+  if (!id) return null;
+  return formIds.has(id) ? id : null;
+}
+
 /** Borra datos operativos y todos los usuarios salvo SUPERUSER. */
 async function wipeOperationalKeepingSuperuser(client) {
-  await deleteFrom(client, `DELETE FROM user_activity_log`);
-  await deleteFrom(client, `DELETE FROM project_audit_log`);
-  await deleteFrom(client, `DELETE FROM project_shares`);
-  await deleteFrom(client, `DELETE FROM project_budget_revisions`);
-  await deleteFrom(client, `DELETE FROM project_budget_snapshots`);
-  await deleteFrom(client, `DELETE FROM project_contract_conditions`);
-  await deleteFrom(client, `DELETE FROM project_contract_terms`);
-  await deleteFrom(client, `DELETE FROM project_htmls`);
-  await deleteFrom(client, `DELETE FROM project_quotes`);
-  await deleteFrom(client, `DELETE FROM project_svgs`);
-  await deleteFrom(client, `DELETE FROM project_plans`);
-  await deleteFrom(client, `DELETE FROM project_items`);
-  await deleteFrom(client, `DELETE FROM project_item_bundles`);
-  await deleteFrom(client, `DELETE FROM projects`);
-  await deleteFrom(client, `DELETE FROM catalog_item_requests`);
-  await deleteFrom(client, `DELETE FROM catalog_kit_regularize_log`);
-  await deleteFrom(client, `DELETE FROM catalog_item_dependencies`);
-  await deleteFrom(client, `DELETE FROM catalog_change_log`);
-  await deleteFrom(client, `DELETE FROM catalog_items`);
-  await deleteFrom(client, `DELETE FROM catalog_categories`);
-  await deleteFrom(client, `DELETE FROM client_change_log`);
-  await deleteFrom(client, `DELETE FROM odoo_outbox`);
-  await deleteFrom(client, `DELETE FROM clients`);
-  await deleteFrom(client, `DELETE FROM odoo_sync_locks`);
-  await deleteFrom(client, `DELETE FROM odoo_partners`);
-  await deleteFrom(client, `DELETE FROM odoo_sync_state`);
-  await deleteFrom(client, `DELETE FROM admin_commercial_assignments`);
-  await deleteFrom(client, `DELETE FROM admin_group_members`);
-  await deleteFrom(client, `DELETE FROM admin_groups`);
-  await deleteFrom(
-    client,
-    `DELETE FROM login_lockouts WHERE user_id IS NULL OR user_id NOT IN (SELECT id FROM users WHERE role = 'SUPERUSER')`
-  );
-  await deleteFrom(
-    client,
-    `DELETE FROM refresh_tokens WHERE user_id NOT IN (SELECT id FROM users WHERE role = 'SUPERUSER')`
-  );
-  await deleteFrom(
-    client,
-    `DELETE FROM employees WHERE user_id IS NULL OR user_id NOT IN (SELECT id FROM users WHERE role = 'SUPERUSER')`
-  );
-  await client.query(`UPDATE users SET created_by = NULL WHERE role <> 'SUPERUSER'`);
-  await client.query(`DELETE FROM users WHERE role <> 'SUPERUSER'`);
+  for (const sql of WIPE_SQL) {
+    await deleteFrom(client, sql);
+  }
 }
 
 async function exportSystemData() {
@@ -71,6 +101,9 @@ async function exportSystemData() {
     categories,
     catalogItems,
     catalogItemDependencies,
+    catalogInstallForms,
+    telemetryTemplate,
+    telemetryTemplateLines,
     projects,
     projectItems,
     projectBundles,
@@ -88,6 +121,11 @@ async function exportSystemData() {
     pool.query(`SELECT * FROM catalog_items ORDER BY category_id, sort_order, codigo`),
     pool.query(
       `SELECT * FROM catalog_item_dependencies ORDER BY parent_item_id, sort_order, child_item_id`
+    ),
+    pool.query(`SELECT * FROM catalog_install_forms ORDER BY parent_item_id, sort_order, code`),
+    pool.query(`SELECT * FROM telemetry_template ORDER BY created_at`),
+    pool.query(
+      `SELECT * FROM telemetry_template_lines ORDER BY option_group_sort, sort_order, catalog_item_id`
     ),
     pool.query(`SELECT * FROM projects ORDER BY created_at`),
     pool.query(`SELECT * FROM project_items ORDER BY project_id, sort_order`),
@@ -111,6 +149,9 @@ async function exportSystemData() {
       catalogCategories: categories.rows,
       catalogItems: catalogItems.rows,
       catalogItemDependencies: catalogItemDependencies.rows,
+      catalogInstallForms: catalogInstallForms.rows,
+      telemetryTemplate: telemetryTemplate.rows,
+      telemetryTemplateLines: telemetryTemplateLines.rows,
       projects: projects.rows,
       projectItems: projectItems.rows,
       projectBundles: projectBundles.rows,
@@ -134,6 +175,8 @@ async function importSystemData(payload, { mode = 'merge', keepUserId = null } =
     catalogCategories: 0,
     catalogItems: 0,
     catalogItemDependencies: 0,
+    catalogInstallForms: 0,
+    telemetryTemplateLines: 0,
     projects: 0,
     projectItems: 0,
     projectBundles: 0,
@@ -414,10 +457,11 @@ async function importSystemData(payload, { mode = 'merge', keepUserId = null } =
            id, category_id, codigo, descripcion, unidad, tipo,
            unit_price, unit_price_min, unit_price_intl, has_dual_price,
            kit_config_mode, intl_price_adjust_pct,
+           install_forms_enabled,
            active, released, telemetry_eligible, sort_order,
            created_by, created_at, updated_at
          )
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
          ON CONFLICT (id) DO UPDATE SET
            category_id = EXCLUDED.category_id,
            codigo = EXCLUDED.codigo,
@@ -430,6 +474,7 @@ async function importSystemData(payload, { mode = 'merge', keepUserId = null } =
            has_dual_price = EXCLUDED.has_dual_price,
            kit_config_mode = EXCLUDED.kit_config_mode,
            intl_price_adjust_pct = EXCLUDED.intl_price_adjust_pct,
+           install_forms_enabled = EXCLUDED.install_forms_enabled,
            active = EXCLUDED.active,
            released = EXCLUDED.released,
            telemetry_eligible = EXCLUDED.telemetry_eligible,
@@ -448,6 +493,7 @@ async function importSystemData(payload, { mode = 'merge', keepUserId = null } =
           dual,
           kitMode,
           row.intl_price_adjust_pct != null ? row.intl_price_adjust_pct : null,
+          row.install_forms_enabled === true,
           row.active !== false,
           row.released !== false,
           row.telemetry_eligible === true,
@@ -460,71 +506,130 @@ async function importSystemData(payload, { mode = 'merge', keepUserId = null } =
       stats.catalogItems++;
     }
 
-    // Dependencias BOM (después de ítems). En merge: upsert por (parent, child).
+    const formRows = m.catalogInstallForms || m.catalog_install_forms || [];
     const depRows = m.catalogItemDependencies || m.catalog_item_dependencies || [];
-    if (depRows.length) {
-      const parentIds = [...new Set(depRows.map((d) => d.parent_item_id || d.parentItemId).filter(Boolean))];
-      if (mode === 'merge' && parentIds.length) {
+    const formParentIds = [
+      ...new Set(formRows.map((f) => f.parent_item_id || f.parentItemId).filter(Boolean)),
+    ];
+    const depParentIds = [
+      ...new Set(depRows.map((d) => d.parent_item_id || d.parentItemId).filter(Boolean)),
+    ];
+    if (mode === 'merge') {
+      const parentsToReset = [...new Set([...formParentIds, ...depParentIds])];
+      if (parentsToReset.length) {
         await client.query(
           `DELETE FROM catalog_item_dependencies WHERE parent_item_id = ANY($1::uuid[])`,
-          [parentIds]
+          [parentsToReset]
         );
       }
+      if (formParentIds.length) {
+        await client.query(
+          `DELETE FROM catalog_install_forms WHERE parent_item_id = ANY($1::uuid[])`,
+          [formParentIds]
+        );
+      }
+    }
+    if (formRows.length) {
+      for (const row of formRows) {
+        const parentId = row.parent_item_id || row.parentItemId;
+        if (!row.id || !parentId || !row.code) continue;
+        try {
+          await withSavepoint(client, () =>
+            client.query(
+              `INSERT INTO catalog_install_forms (
+                 id, parent_item_id, code, label, sort_order, is_default, active, created_at, updated_at
+               ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+               ON CONFLICT (id) DO UPDATE SET
+                 parent_item_id = EXCLUDED.parent_item_id,
+                 code = EXCLUDED.code,
+                 label = EXCLUDED.label,
+                 sort_order = EXCLUDED.sort_order,
+                 is_default = EXCLUDED.is_default,
+                 active = EXCLUDED.active,
+                 updated_at = NOW()`,
+              [
+                row.id,
+                parentId,
+                row.code,
+                row.label || row.code,
+                row.sort_order != null ? row.sort_order : 0,
+                row.is_default === true,
+                row.active !== false,
+                row.created_at || new Date(),
+                row.updated_at || new Date(),
+              ]
+            )
+          );
+          stats.catalogInstallForms++;
+        } catch (formErr) {
+          if (formErr.code !== '23503' && formErr.code !== '23505') throw formErr;
+        }
+      }
+    }
+
+    // Dependencias BOM (después de ítems y formas).
+    if (depRows.length) {
+      const { rows: formIdRows } = await client.query(`SELECT id FROM catalog_install_forms`);
+      const formIds = new Set(formIdRows.map((r) => r.id));
       for (const row of depRows) {
         const parentId = row.parent_item_id || row.parentItemId;
         const childId = row.child_item_id || row.childItemId;
         if (!parentId || !childId || parentId === childId) continue;
         const role =
           String(row.dep_role || row.role || 'OPTION').toUpperCase() === 'FIXED' ? 'FIXED' : 'OPTION';
+        // Backup viejo: la dep trae install_form_id pero el JSON no trae las formas.
+        const installFormId = existingFormId(formIds, row.install_form_id || row.installFormId || null);
+        const childInstallFormId = existingFormId(
+          formIds,
+          row.child_install_form_id || row.childInstallFormId || null
+        );
         try {
-          await client.query(
-            `INSERT INTO catalog_item_dependencies (
-               id, parent_item_id, child_item_id, qty, sort_order,
-               dep_role, option_group_key, option_group_label, option_group_sort,
-               option_group_selection, is_default, created_at
-             )
-             VALUES (
-               COALESCE($1::uuid, uuid_generate_v4()), $2, $3, $4, $5,
-               $6, $7, $8, $9, $10, $11, $12
-             )
-             ON CONFLICT (parent_item_id, child_item_id) DO UPDATE SET
-               qty = EXCLUDED.qty,
-               sort_order = EXCLUDED.sort_order,
-               dep_role = EXCLUDED.dep_role,
-               option_group_key = EXCLUDED.option_group_key,
-               option_group_label = EXCLUDED.option_group_label,
-               option_group_sort = EXCLUDED.option_group_sort,
-               option_group_selection = EXCLUDED.option_group_selection,
-               is_default = EXCLUDED.is_default`,
-            [
-              row.id || null,
-              parentId,
-              childId,
-              row.qty != null ? row.qty : 1,
-              row.sort_order != null ? row.sort_order : 0,
-              role,
-              row.option_group_key || row.optionGroupKey || null,
-              row.option_group_label || row.optionGroupLabel || null,
-              row.option_group_sort != null
-                ? row.option_group_sort
-                : row.optionGroupSort != null
-                  ? row.optionGroupSort
-                  : 0,
-              String(row.option_group_selection || row.optionGroupSelection || 'SINGLE').toUpperCase() ===
-              'MULTI'
-                ? 'MULTI'
-                : 'SINGLE',
-              row.is_default === true || row.isDefault === true,
-              row.created_at || new Date(),
-            ]
+          await withSavepoint(client, () =>
+            client.query(
+              `INSERT INTO catalog_item_dependencies (
+                 id, parent_item_id, child_item_id, qty, sort_order,
+                 dep_role, option_group_key, option_group_label, option_group_sort,
+                 option_group_selection, is_default, install_form_id, child_install_form_id, created_at
+               )
+               VALUES (
+                 COALESCE($1::uuid, uuid_generate_v4()), $2, $3, $4, $5,
+                 $6, $7, $8, $9, $10, $11, $12, $13, $14
+               )
+               ON CONFLICT DO NOTHING`,
+              [
+                row.id || null,
+                parentId,
+                childId,
+                row.qty != null ? row.qty : 1,
+                row.sort_order != null ? row.sort_order : 0,
+                role,
+                row.option_group_key || row.optionGroupKey || null,
+                row.option_group_label || row.optionGroupLabel || null,
+                row.option_group_sort != null
+                  ? row.option_group_sort
+                  : row.optionGroupSort != null
+                    ? row.optionGroupSort
+                    : 0,
+                String(row.option_group_selection || row.optionGroupSelection || 'SINGLE').toUpperCase() ===
+                'MULTI'
+                  ? 'MULTI'
+                  : 'SINGLE',
+                row.is_default === true || row.isDefault === true,
+                installFormId,
+                childInstallFormId,
+                row.created_at || new Date(),
+              ]
+            )
           );
           stats.catalogItemDependencies++;
         } catch (depErr) {
           // Ítem padre/hijo inexistente en este lote: omitir
-          if (depErr.code !== '23503') throw depErr;
+          if (depErr.code !== '23503' && depErr.code !== '23505') throw depErr;
         }
       }
     }
+
+    await importTelemetryTemplate(client, m, { mode, keepUserId, stats });
 
     for (const row of m.projects || []) {
       await client.query(
@@ -687,10 +792,86 @@ async function importSystemData(payload, { mode = 'merge', keepUserId = null } =
   }
 }
 
+async function importTelemetryTemplate(client, modules, { mode, keepUserId, stats }) {
+  const lines = modules.telemetryTemplateLines || modules.telemetry_template_lines || [];
+  if (!lines.length && mode === 'merge') return;
+
+  let templateId = null;
+  try {
+    const found = await withSavepoint(client, () =>
+      client.query(`SELECT id FROM telemetry_template WHERE active IS TRUE LIMIT 1`)
+    );
+    templateId = found.rows[0]?.id || null;
+    if (!templateId) {
+      const ins = await client.query(
+        `INSERT INTO telemetry_template (active, updated_by) VALUES (true, $1) RETURNING id`,
+        [keepUserId || null]
+      );
+      templateId = ins.rows[0].id;
+    }
+  } catch (err) {
+    if (err.code === '42P01') return;
+    throw err;
+  }
+
+  await client.query(`DELETE FROM telemetry_template_lines WHERE template_id = $1`, [templateId]);
+  for (const row of lines) {
+    const catalogItemId = row.catalog_item_id || row.catalogItemId;
+    if (!catalogItemId) continue;
+    const role = String(row.line_role || row.lineRole || 'FIXED').toUpperCase() === 'OPTION'
+      ? 'OPTION'
+      : 'FIXED';
+    const qtyModeRaw = String(row.qty_mode || row.qtyMode || 'ONE').toUpperCase();
+    const qtyMode = role === 'OPTION' ? 'ONE' : qtyModeRaw === 'EQUIV' || qtyModeRaw === 'ZONE' ? qtyModeRaw : 'ONE';
+    try {
+      await withSavepoint(client, () =>
+        client.query(
+          `INSERT INTO telemetry_template_lines (
+             id, template_id, catalog_item_id, line_role, qty_mode,
+             option_group_key, option_group_label, option_group_sort,
+             is_default, option_group_has_default, sort_order, active, created_at
+           ) VALUES (
+             COALESCE($1::uuid, uuid_generate_v4()), $2, $3, $4, $5,
+             $6, $7, $8, $9, $10, $11, $12, $13
+           )`,
+          [
+            row.id || null,
+            templateId,
+            catalogItemId,
+            role,
+            qtyMode,
+            row.option_group_key || row.optionGroupKey || null,
+            row.option_group_label || row.optionGroupLabel || null,
+            row.option_group_sort != null
+              ? row.option_group_sort
+              : row.optionGroupSort != null
+                ? row.optionGroupSort
+                : 0,
+            row.is_default === true || row.isDefault === true,
+            row.option_group_has_default !== false && row.optionGroupHasDefault !== false,
+            row.sort_order != null ? row.sort_order : row.sortOrder != null ? row.sortOrder : 0,
+            row.active !== false,
+            row.created_at || new Date(),
+          ]
+        )
+      );
+      stats.telemetryTemplateLines++;
+    } catch (telErr) {
+      if (telErr.code !== '23503' && telErr.code !== '23505') throw telErr;
+    }
+  }
+  await client.query(
+    `UPDATE telemetry_template SET updated_by = $1, updated_at = NOW() WHERE id = $2`,
+    [keepUserId || null, templateId]
+  );
+}
+
 module.exports = {
   exportSystemData,
   importSystemData,
   EXPORT_VERSION,
+  WIPE_SQL,
   planUserImport,
   remapUserId,
+  existingFormId,
 };

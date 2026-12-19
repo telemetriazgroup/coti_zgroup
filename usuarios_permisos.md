@@ -57,7 +57,8 @@ Los archivados (`deleted_at`) desaparecen del listado. Solo el `SUPERUSER` puede
 | Crear proyecto | Sí | Sí | Sí | Sí | No |
 | Editar líneas del presupuesto y planos | Sí | Sí (cualquier proyecto activo) | Sí, en propios, equipo, grupo o compartidos | Sí, en propios o compartidos | No |
 | Ver planos, SVG, HTML y cotización PDF | Sí, todas las versiones | Sí, todas las versiones | Sí, todas las versiones de los proyectos que ve | Solo la versión actual de los proyectos que ve | Solo la versión actual del proyecto asignado |
-| Eliminar versión actual de planos, SVG, HTML o cotización | Sí | No | No | No | No |
+| Eliminar versión actual de planos | Sí | Sí, en cualquier proyecto activo | No | No | No |
+| Eliminar versión actual de SVG, HTML o cotización | Sí | No | No | No | No |
 | Eliminar versiones anteriores de planos, SVG, HTML o cotización | Sí | Sí, en proyectos activos | Sí, si puede escribir el proyecto | Sí, si puede escribir el proyecto | No |
 | Subir o eliminar HTML (no actual) | Sí | Sí, en cualquier proyecto activo | No, solo consulta | No, solo consulta | No, solo consulta |
 | Subir o eliminar cotización PDF (no actual) | Sí | Sí, en cualquier proyecto activo | Sí, si puede escribir el proyecto | Sí, si puede escribir el proyecto | No |
@@ -89,7 +90,7 @@ El catálogo maestro (categorías, precios, importación Excel, activar o desact
 | Ver ítems inactivos | Sí | Sí | No | No | No |
 | Crear o editar categorías e ítems | Sí | Sí | No | No | No |
 | Plantilla telemetría (fijos ONE/EQUIV/ZONE + opciones con/sin default) | Sí | Sí | No | No | No |
-| Marcar «Puede usar telemetría» (hoja sin deps) | Sí | Sí | No | No | No |
+| Marcar «Puede usar telemetría» (no producto final ni TEL; puede tener deps) | Sí | Sí | No | No | No |
 | Activar/editar telemetría del presupuesto (junto a módulos financieros) | Sí | Sí (cualquier proyecto activo) | Sí, si edita presupuesto | Dueño del proyecto | No |
 | Pedir alta o cambio de precio | No hace falta | No hace falta | No | Sí | No |
 | Aprobar esas solicitudes | Sí, todas | Sí, de sus comerciales | Sí, de sus comerciales | No | No |
@@ -193,7 +194,7 @@ Solo el `SUPERUSER` puede entrar como otro usuario activo que no sea superusuari
 
 Además de ver y restaurar archivados y de leer la bitácora:
 
-- exportar e importar el backup JSON del sistema
+- exportar e importar el backup JSON del sistema. **Fusionar** hace upsert por ID. **Reemplazar** borra datos operativos, catálogo, telemetría, usuarios y las acciones del SUPERUSER; conserva solo el acceso (email y contraseña) del SUPERUSER conectado y luego carga el archivo.
 - explorar y editar filas en el navegador de base de datos
 - ver y levantar bloqueos de login
 - sincronizar Odoo
@@ -233,7 +234,7 @@ Modo opcional en ítems **no-kit** (check en catálogo, default apagado = BOM cl
 
 ## Importación masiva y precio internacional
 
-1. **JSON SUPERUSER (v2):** exporta e importa `catalogItemDependencies`, prefijos de categoría (`codigo_prefix`, `next_seq`, flags kit/telemetría) y campos dual/kit del ítem. Antes el JSON traía prefijos en el archivo pero el import los ignoraba y las dependencias no se exportaban.
+1. **JSON SUPERUSER (v2):** exporta e importa `catalogItemDependencies`, formas de instalación, plantilla de telemetría, prefijos de categoría (`codigo_prefix`, `next_seq`, flags kit/telemetría) y campos dual/kit del ítem. En **Reemplazar** se vacía la plantilla de telemetría antes de borrar `catalog_items` (si no, Postgres bloquea por FK).
 2. **Excel catálogo:** hoja *Catálogo* con Prefijo / Precio Intl / Dual / Ajuste %; hoja *Dependencias* (padre→hijo). Al importar se aplican deps por código y se puede actualizar el prefijo de la categoría.
 3. **Precio intl por %:** en el ítem, con dual activo, campo ajuste % (−descuento / +incremento) calcula `unit_price_intl`. Queda en `intl_price_adjust_pct`.
 4. **Módulo masivo:** Catálogo → *Precio intl masivo* (ADMIN/SUPERUSER) para previsualizar y aplicar un % a muchos ítems no-kit.

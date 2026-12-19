@@ -320,9 +320,10 @@ async function computeProjectTelemetryContext(projectId, client = null) {
   const q = client ? client.query.bind(client) : pool.query.bind(pool);
   const { rows: items } = await q(
     `SELECT pi.catalog_item_id, pi.qty, pi.component_group_key, pi.is_bundle_header,
-            pi.is_bundle_component, ci.telemetry_eligible
+            pi.is_bundle_component, ci.telemetry_eligible, b.bundle_kind
      FROM project_items pi
      LEFT JOIN catalog_items ci ON ci.id = pi.catalog_item_id
+     LEFT JOIN project_item_bundles b ON b.id = pi.bundle_id
      WHERE pi.project_id = $1`,
     [projectId]
   );
@@ -331,6 +332,7 @@ async function computeProjectTelemetryContext(projectId, client = null) {
     qty: Number(r.qty) || 0,
     componentGroupKey: r.component_group_key,
     isBundleHeader: r.is_bundle_header === true,
+    bundleKind: r.bundle_kind || null,
     included: true,
   }));
   const eligibleIds = new Set(

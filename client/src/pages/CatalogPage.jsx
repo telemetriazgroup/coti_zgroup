@@ -775,8 +775,6 @@ export function CatalogPage() {
       }, 0);
       unitPrice = Math.round(unitPrice * 100) / 100;
     }
-    const hasBom =
-      installFormsOn || (Array.isArray(deps) && deps.length > 0);
     const body = {
       categoryId: itemForm.categoryId,
       codigo: itemForm.codigo.trim(),
@@ -798,7 +796,7 @@ export function CatalogPage() {
       sortOrder: itemForm.sortOrder === '' ? undefined : parseInt(itemForm.sortOrder, 10),
       active: itemForm.active,
       released: itemForm.released !== false,
-      telemetryEligible: !isKit && !hasBom ? itemForm.telemetryEligible === true : false,
+      telemetryEligible: !isKit ? itemForm.telemetryEligible === true : false,
       kitConfigMode: isKit ? kitConfigMode : undefined,
       dependencies: installFormsOn ? [] : deps,
     };
@@ -1827,10 +1825,7 @@ export function CatalogPage() {
                         superusuario.
                       </span>
                     </label>
-                    {itemCat?.isTelemetryCategory !== true &&
-                      !isKitItem &&
-                      !(itemForm.dependencies || []).length &&
-                      !itemForm.installFormsEnabled && (
+                    {itemCat?.isTelemetryCategory !== true && !isKitItem && (
                       <label className="chk-row">
                         <input
                           type="checkbox"
@@ -1840,8 +1835,8 @@ export function CatalogPage() {
                           }
                         />
                         <span>
-                          Puede usar telemetría. Cuenta en la cantidad equivalente del presupuesto (solo ítems
-                          sin dependencias ni producto final).
+                          Puede usar telemetría. Cuenta en la cantidad equivalente del presupuesto. No aplica a
+                          productos finales.
                         </span>
                       </label>
                     )}
@@ -1862,7 +1857,6 @@ export function CatalogPage() {
                                 : [emptyInstallForm(1)]
                               : [],
                             dependencies: e.target.checked ? [] : f.dependencies,
-                            telemetryEligible: e.target.checked ? false : f.telemetryEligible,
                           }))
                         }
                       />
@@ -1878,25 +1872,14 @@ export function CatalogPage() {
                       excludeItemId={modalItem === 'edit' ? itemForm._id : null}
                       catalogItems={items}
                       forms={itemForm.installForms}
-                      onChange={(installForms) =>
-                        setItemForm((f) => ({ ...f, installForms, telemetryEligible: false }))
-                      }
+                      onChange={(installForms) => setItemForm((f) => ({ ...f, installForms }))}
                     />
                   ) : (
                     <CatalogItemDependenciesEditor
                       excludeItemId={modalItem === 'edit' ? itemForm._id : null}
                       catalogItems={items}
                       value={itemForm.dependencies}
-                      onChange={(dependencies) =>
-                        setItemForm((f) => ({
-                          ...f,
-                          dependencies,
-                          telemetryEligible:
-                            Array.isArray(dependencies) && dependencies.length > 0
-                              ? false
-                              : f.telemetryEligible,
-                        }))
-                      }
+                      onChange={(dependencies) => setItemForm((f) => ({ ...f, dependencies }))}
                       kitMode={isKitItem}
                       kitConfigMode={itemForm.kitConfigMode || 'LEGACY'}
                       onNestedKitConfigured={() => load({ fresh: true })}

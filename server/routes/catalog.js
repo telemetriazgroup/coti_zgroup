@@ -915,7 +915,6 @@ router.post('/items', requireRole(...CATALOG_WRITE_ROLES), itemBody, async (req,
       const elig = canMarkTelemetryEligible({
         isKit: isKitCat,
         isTelemetryCategory: cat.is_telemetry_category === true,
-        dependencyCount: depsForCreate.length,
       });
       if (!elig.ok) {
         return res.status(400).json({
@@ -924,7 +923,7 @@ router.post('/items', requireRole(...CATALOG_WRITE_ROLES), itemBody, async (req,
         });
       }
     }
-    const telemetryEligible = wantsTelemetryEligible && depsForCreate.length === 0 && !isKitCat;
+    const telemetryEligible = wantsTelemetryEligible && !isKitCat;
     const priceToInsert = isKitCat ? 0 : unitPrice;
     const dualFields = resolveDualPriceFields({
       isKit: isKitCat,
@@ -970,12 +969,6 @@ router.post('/items', requireRole(...CATALOG_WRITE_ROLES), itemBody, async (req,
           success: false,
           error: { code: depErr.code || 'INVALID_DEPS', message: depErr.message },
         });
-      }
-      if (req.body.dependencies.length > 0) {
-        await pool.query(`UPDATE catalog_items SET telemetry_eligible = false WHERE id = $1`, [
-          rows[0].id,
-        ]);
-        rows[0].telemetry_eligible = false;
       }
     }
     if (isKitCat) {
@@ -1123,23 +1116,10 @@ router.put('/items/:id', requireRole(...CATALOG_WRITE_ROLES), [param('id').isUUI
     if (isTelemetryItemCat || isKitItemCat) {
       nextTelemetryEligible = false;
     } else if (telemetryEligible !== undefined) {
-      const depCountPreview = Array.isArray(req.body.dependencies)
-        ? req.body.dependencies.length
-        : Number(cur[0].dependency_count) || 0;
-      // dependency_count no está en cur; se calcula si piden eligible
-      let depCount = depCountPreview;
-      if (!Array.isArray(req.body.dependencies)) {
-        const { rows: dc } = await pool.query(
-          `SELECT COUNT(*)::int AS n FROM catalog_item_dependencies WHERE parent_item_id = $1`,
-          [req.params.id]
-        );
-        depCount = dc[0]?.n || 0;
-      }
       if (telemetryEligible === true) {
         const elig = canMarkTelemetryEligible({
           isKit: false,
           isTelemetryCategory: false,
-          dependencyCount: depCount,
         });
         if (!elig.ok) {
           return res.status(400).json({
@@ -1148,7 +1128,7 @@ router.put('/items/:id', requireRole(...CATALOG_WRITE_ROLES), [param('id').isUUI
           });
         }
       }
-      nextTelemetryEligible = telemetryEligible === true && depCount === 0;
+      nextTelemetryEligible = telemetryEligible === true;
     }
     if (nextTelemetryEligible !== undefined || isTelemetryItemCat || isKitItemCat) {
       fields.push(`telemetry_eligible = $${i++}`);
@@ -1257,11 +1237,6 @@ router.put('/items/:id', requireRole(...CATALOG_WRITE_ROLES), [param('id').isUUI
           success: false,
           error: { code: depErr.code || 'INVALID_DEPS', message: depErr.message },
         });
-      }
-      if (Array.isArray(req.body.dependencies) && req.body.dependencies.length > 0) {
-        await pool.query(`UPDATE catalog_items SET telemetry_eligible = false WHERE id = $1`, [
-          req.params.id,
-        ]);
       }
       const kitCheck = await assertKitDependencies(req.params.id);
       if (!kitCheck.ok) {
@@ -1609,11 +1584,6 @@ router.put(
         return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Ítem no encontrado' } });
       }
       const count = await setItemDependencies(req.params.id, req.body.dependencies);
-      if (Array.isArray(req.body.dependencies) && req.body.dependencies.length > 0) {
-        await pool.query(`UPDATE catalog_items SET telemetry_eligible = false WHERE id = $1`, [
-          req.params.id,
-        ]);
-      }
       const kitCheck = await assertKitDependencies(req.params.id);
       if (!kitCheck.ok) {
         return res.status(400).json({ success: false, error: { code: kitCheck.code, message: kitCheck.message } });

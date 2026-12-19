@@ -6,7 +6,7 @@
 ## Modelo actual
 
 1. Categoría **Telemetría** (`is_telemetry_category`), prefijo **TEL**.
-2. Check de catálogo **«Puede usar telemetría»** (`telemetry_eligible`): solo ítems que **no** son kit/PF, **no** son TEL y **sin** dependencias. Sirve para **contar** equipos en la zona.
+2. Check de catálogo **«Puede usar telemetría»** (`telemetry_eligible`): ítems que **no** son kit/PF y **no** son TEL. Pueden tener dependencias o formas de instalación. Sirve para **contar** equipos en la zona (incluye la cabecera INSTALL del equipo).
 3. Módulo **Telemetría** (`/telemetry`, ADMIN/SUPERUSER): CRUD implícito vía catálogo TEL + **plantilla global** (`telemetry_template` / `telemetry_template_lines`):
    - FIXED + `qty_mode=ONE` → 1 unidad
    - FIXED + `qty_mode=EQUIV` → cantidad = N (equivalente de zona)

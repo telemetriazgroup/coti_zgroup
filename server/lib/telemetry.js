@@ -11,8 +11,8 @@ function isTelemetryGroupKey(key) {
 }
 
 /**
- * «Puede usar telemetría» solo en hojas: no kit/PF, no categoría TEL, sin dependencias propias.
- * @param {{ isKit?: boolean, isTelemetryCategory?: boolean, dependencyCount?: number }} opts
+ * «Puede usar telemetría»: no kit/PF ni categoría TEL. Las dependencias (BOM o formas) sí se permiten.
+ * @param {{ isKit?: boolean, isTelemetryCategory?: boolean }} opts
  */
 function canMarkTelemetryEligible(opts = {}) {
   if (opts.isKit === true || opts.isTelemetryCategory === true) {
@@ -21,13 +21,6 @@ function canMarkTelemetryEligible(opts = {}) {
       code: 'TELEMETRY_ELIGIBLE_INVALID',
       message:
         '«Puede usar telemetría» solo aplica a ítems que no son producto final ni de la categoría Telemetría',
-    };
-  }
-  if (Number(opts.dependencyCount) > 0) {
-    return {
-      ok: false,
-      code: 'TELEMETRY_ELIGIBLE_INVALID',
-      message: '«Puede usar telemetría» solo aplica a ítems sin dependencias',
     };
   }
   return { ok: true };
@@ -51,7 +44,12 @@ function sumEquivalentTelemetryQty(lines, eligibleIds) {
     if (line?.included === false) continue;
     if (isTelemetryGroupKey(line?.componentGroupKey)) continue;
     if (line?.isNestedKit === true) continue;
-    if (line?.isBundleHeader === true || line?.is_bundle_header === true) continue;
+    const isHeader = line?.isBundleHeader === true || line?.is_bundle_header === true;
+    if (isHeader) {
+      // Cabecera KIT/PF y TELEMETRY no cuentan; la cabecera INSTALL sí (p. ej. SF-0003).
+      const kind = String(line.bundleKind || line.bundle_kind || '').toUpperCase();
+      if (kind !== 'INSTALL') continue;
+    }
     if (!has(line?.catalogItemId)) continue;
     const q = Number(line.qty);
     if (Number.isFinite(q) && q > 0) n += q;

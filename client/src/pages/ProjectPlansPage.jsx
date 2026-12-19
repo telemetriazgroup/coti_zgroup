@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api, getBlob, postFormDataWithProgress } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
-import { canWriteProjects, hasAdminPanelAccess, isSuperuser } from '../lib/userRoles';
+import { canWriteProjects, hasAdminPanelAccess, isAdmin } from '../lib/userRoles';
 import { Modal } from '../components/Modal';
 import { ProjectWorkNav } from '../components/ProjectWorkNav';
 import { QuotationStatusFlow } from '../components/QuotationStatusFlow';
@@ -29,7 +29,7 @@ export function ProjectPlansPage() {
   const { user } = useAuth();
   const canWrite = canWriteProjects(user);
   const canSeeHistory = hasAdminPanelAccess(user);
-  const superuser = isSuperuser(user);
+  const canDeleteCurrent = isAdmin(user);
   const viewerMode = user?.role === 'VIEWER';
 
   const [project, setProject] = useState(null);
@@ -300,7 +300,7 @@ export function ProjectPlansPage() {
                       <button type="button" className="btn-link mono" onClick={() => openPreview(pl)}>
                         Ver / previsualizar
                       </button>
-                      {canWrite && (!pl.isCurrent || superuser) && (
+                      {canWrite && (!pl.isCurrent || canDeleteCurrent) && (
                         <button
                           type="button"
                           className="btn-link btn-link--danger mono"
