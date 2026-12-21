@@ -1,6 +1,16 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert');
-const { canReadProject, canWriteProject, canViewProjectAudit, canEditProjectKits, canManageProject, canEditProjectMetadata } = require('../../server/utils/projectAccess');
+const {
+  canReadProject,
+  canWriteProject,
+  canViewProjectAudit,
+  canEditProjectKits,
+  canManageProject,
+  canEditProjectMetadata,
+  canManagePlanFiles,
+  canSeePlanHistory,
+  canDeleteCurrentPlanFile,
+} = require('../../server/utils/projectAccess');
 const { canViewArchivedProjects, SHARE_TARGET_ROLES } = require('../../server/utils/userRoles');
 
 describe('visibilidad de proyectos por rol', () => {
@@ -64,6 +74,18 @@ describe('visibilidad de proyectos por rol', () => {
     assert.strictEqual(canReadProject(semi, project, { isSharedWithMe: true }), true);
     assert.strictEqual(canWriteProject(semi, project, { isSharedWithMe: true }), true);
     assert.strictEqual(canReadProject(semi, project, { isGroupAccess: true }), true);
+  });
+
+  it('PLANOS lee cualquier proyecto, no escribe el presupuesto, y sí gestiona planos', () => {
+    const planos = { id: 'pl1', role: 'PLANOS' };
+    assert.strictEqual(canReadProject(planos, project, {}), true);
+    assert.strictEqual(canWriteProject(planos, project, {}), false);
+    assert.strictEqual(canManageProject(planos, project, {}), false);
+    assert.strictEqual(canEditProjectMetadata(planos, project, {}), false);
+    assert.strictEqual(canManagePlanFiles(planos, project, {}), true);
+    assert.strictEqual(canSeePlanHistory(planos), true);
+    assert.strictEqual(canDeleteCurrentPlanFile(planos), true);
+    assert.strictEqual(canDeleteCurrentPlanFile(admin), true);
   });
 
   it('auditoría y archivados solo SUPERUSER', () => {

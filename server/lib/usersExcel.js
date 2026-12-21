@@ -33,7 +33,7 @@ function isValidEmail(s) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(t);
 }
 
-const ROLES = new Set(['ADMIN', 'SEMIADMIN', 'COMERCIAL', 'VIEWER']);
+const ROLES = new Set(['ADMIN', 'SEMIADMIN', 'COMERCIAL', 'VIEWER', 'PLANOS']);
 
 function parseImportBuffer(buffer) {
   const wb = XLSX.read(buffer, { type: 'buffer', cellDates: true });
@@ -132,7 +132,7 @@ async function validateImportRows(parsedRows) {
       issues.push('ROL_INVALIDO');
     }
 
-    if (r.role === 'ADMIN' || r.role === 'SEMIADMIN' || r.role === 'COMERCIAL') {
+    if (r.role === 'ADMIN' || r.role === 'SEMIADMIN' || r.role === 'COMERCIAL' || r.role === 'PLANOS') {
       if (!r.nombres || !String(r.nombres).trim()) issues.push('FALTA_NOMBRES');
       if (!r.apellidos || !String(r.apellidos).trim()) issues.push('FALTA_APELLIDOS');
     }

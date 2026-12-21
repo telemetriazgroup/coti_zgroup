@@ -4,7 +4,7 @@ const { v4: uuidv4 } = require('uuid');
 const { Queue, Worker } = require('bullmq');
 const { pool } = require('../config/db');
 const { requireAuth, requireRole } = require('../middleware/auth');
-const { canReadProject } = require('../utils/projectAccess');
+const { canReadProject, rejectPlanManager } = require('../utils/projectAccess');
 const { loadShareContext } = require('../utils/projectShare');
 const { processPdfJob } = require('../workers/pdf.worker');
 const jobStore = require('../lib/pdfJobsStore');
@@ -14,6 +14,10 @@ const { hasPendingPrices } = require('../lib/projectItemPriceApproval');
 
 const router = express.Router();
 router.use(requireAuth);
+router.use((req, res, next) => {
+  if (rejectPlanManager(req, res)) return;
+  next();
+});
 
 const jobStates = new Map();
 /** jobId -> { projectId, userId } para validar descarga */

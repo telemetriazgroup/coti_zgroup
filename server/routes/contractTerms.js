@@ -5,6 +5,15 @@ const { isAdmin } = require('../utils/userRoles');
 
 const router = express.Router();
 router.use(requireAuth);
+router.use((req, res, next) => {
+  if (req.user?.role === 'PLANOS') {
+    return res.status(403).json({
+      success: false,
+      error: { code: 'FORBIDDEN', message: 'Este perfil solo accede a planos y SVG' },
+    });
+  }
+  next();
+});
 
 function canManage(user) {
   return isAdmin(user);

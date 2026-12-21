@@ -10,6 +10,7 @@ Jerarquía, de mayor a menor alcance:
 | `ADMIN` | Gestión del negocio: ve todos los proyectos activos, mantiene el catálogo y los parámetros financieros globales. |
 | `SEMIADMIN` | Jefe de un equipo comercial. Ve y edita lo de su equipo y, si pertenece a un grupo, lo de los semiadmin del mismo grupo. |
 | `COMERCIAL` | Arma cotizaciones propias y las que le comparten. No cambia el catálogo ni los datos de cabecera del proyecto. |
+| `PLANOS` | Manejador de planos. Ve todos los proyectos activos y solo opera planos y SVG: historial, carga y borrado de versiones actuales e históricas. |
 | `VIEWER` | Lectura de un proyecto concreto. No ve precios unitarios ni módulos financieros. |
 
 En el código, `isAdmin()` trata a `SUPERUSER` como administrador. `SEMIADMIN` entra al panel de administración, pero no hereda el catálogo ni las finanzas completas del `ADMIN`.
@@ -20,19 +21,19 @@ Cualquier rol activo inicia sesión con email y contraseña. El access token dur
 
 ## Qué ve cada rol en el menú
 
-| Pantalla | SUPERUSER | ADMIN | SEMIADMIN | COMERCIAL | VIEWER |
-| --- | --- | --- | --- | --- | --- |
-| Dashboard | Sí | Sí | Sí | Sí | Sí |
-| Proyectos | Sí | Sí | Sí | Sí | Sí |
-| Mi perfil y guía | Sí | Sí | Sí | Sí | Sí |
-| Catálogo | Sí | Sí | Sí | Sí | No |
-| Clientes | Sí | Sí | Sí | Sí | Sí (consulta) |
-| Usuarios | Sí | Sí | Sí | Sí (solo los que creó) | No |
-| Empleados y medidas | Sí | Sí | Sí | No | No |
-| Finanzas predeterminadas | Sí | Sí | No | No | No |
-| Telemetría (plantilla de zona) | Sí | Sí | No | No | No |
-| Mi equipo comercial | No | No | Sí | No | No |
-| Sistema, backup, datos BD, grupos, virtualizar | Sí | No | No | No | No |
+| Pantalla | SUPERUSER | ADMIN | SEMIADMIN | COMERCIAL | PLANOS | VIEWER |
+| --- | --- | --- | --- | --- | --- | --- |
+| Dashboard | Sí | Sí | Sí | Sí | No | Sí |
+| Proyectos | Sí | Sí | Sí | Sí | Sí | Sí |
+| Mi perfil y guía | Sí | Sí | Sí | Sí | Sí | Sí |
+| Catálogo | Sí | Sí | Sí | Sí | No | No |
+| Clientes | Sí | Sí | Sí | Sí | No | Sí (consulta) |
+| Usuarios | Sí | Sí | Sí | Sí (solo los que creó) | No | No |
+| Empleados y medidas | Sí | Sí | Sí | No | No | No |
+| Finanzas predeterminadas | Sí | Sí | No | No | No | No |
+| Telemetría (plantilla de zona) | Sí | Sí | No | No | No | No |
+| Mi equipo comercial | No | No | Sí | No | No | No |
+| Sistema, backup, datos BD, grupos, virtualizar | Sí | No | No | No | No | No |
 
 La ruta bloquea el acceso aunque alguien escriba la URL. El menú solo refleja esa misma regla.
 
@@ -42,7 +43,7 @@ Un proyecto se ve o se edita según el rol y la relación con quien lo creó.
 
 | Relación | Quién |
 | --- | --- |
-| Todos los proyectos activos | `SUPERUSER` y `ADMIN` |
+| Todos los proyectos activos | `SUPERUSER`, `ADMIN` y `PLANOS` |
 | Los que creó, los de sus comerciales y los compartidos con él | `SEMIADMIN` |
 | Los de otros semiadmin del mismo grupo, y los de los comerciales de esos pares | `SEMIADMIN` miembro del grupo |
 | Los que creó y los compartidos con él | `COMERCIAL` |
@@ -52,27 +53,30 @@ Los archivados (`deleted_at`) desaparecen del listado. Solo el `SUPERUSER` puede
 
 ### Qué puede hacer sobre un proyecto que ya ve
 
-| Acción | SUPERUSER | ADMIN | SEMIADMIN | COMERCIAL | VIEWER |
-| --- | --- | --- | --- | --- | --- |
-| Crear proyecto | Sí | Sí | Sí | Sí | No |
-| Editar líneas del presupuesto y planos | Sí | Sí (cualquier proyecto activo) | Sí, en propios, equipo, grupo o compartidos | Sí, en propios o compartidos | No |
-| Ver planos, SVG, HTML y cotización PDF | Sí, todas las versiones | Sí, todas las versiones | Sí, todas las versiones de los proyectos que ve | Solo la versión actual de los proyectos que ve | Solo la versión actual del proyecto asignado |
-| Eliminar versión actual de planos | Sí | Sí, en cualquier proyecto activo | No | No | No |
-| Eliminar versión actual de SVG, HTML o cotización | Sí | No | No | No | No |
-| Eliminar versiones anteriores de planos, SVG, HTML o cotización | Sí | Sí, en proyectos activos | Sí, si puede escribir el proyecto | Sí, si puede escribir el proyecto | No |
-| Subir o eliminar HTML (no actual) | Sí | Sí, en cualquier proyecto activo | No, solo consulta | No, solo consulta | No, solo consulta |
-| Subir o eliminar cotización PDF (no actual) | Sí | Sí, en cualquier proyecto activo | Sí, si puede escribir el proyecto | Sí, si puede escribir el proyecto | No |
-| Editar kits | Sí | Sí, si puede leer el proyecto | Igual que ADMIN | Solo si es el dueño | No |
-| Cambiar nombre, cliente o referencia Odoo | Sí | Sí, en cualquier proyecto activo | Solo equipo propio (un proyecto de otro semiadmin del grupo no) | No | No |
-| Cambiar estado, moneda y tipo de cambio | Sí | Sí, si puede escribir | Sí, si puede escribir | Sí, si puede escribir | No |
-| Cambiar mercado nacional / internacional | Sí | Sí | No | No | No |
-| Clonar | Sí | Sí, si puede leerlo | Sí, si puede leerlo | Sí, si puede escribirlo | No |
-| Compartir | Sí | Sí, en cualquier proyecto activo | Sí, en propios y en los de su equipo o grupo | No | No |
-| Archivar (borrado lógico) | Sí | Sí, en cualquier proyecto activo | Sí, si es el dueño | No | No |
-| Restaurar archivado | Sí | No | No | No | No |
-| Ver bitácora del proyecto | Sí | No | No | No | No |
-| PDF Cliente | Sí | Sí | Sí | Sí, si no hay precios pendientes | No |
-| PDF Gerencia | Sí | Sí | Sí | No | No |
+| Acción | SUPERUSER | ADMIN | SEMIADMIN | COMERCIAL | PLANOS | VIEWER |
+| --- | --- | --- | --- | --- | --- | --- |
+| Crear proyecto | Sí | Sí | Sí | Sí | No | No |
+| Editar líneas del presupuesto | Sí | Sí (cualquier proyecto activo) | Sí, en propios, equipo, grupo o compartidos | Sí, en propios o compartidos | No | No |
+| Subir planos y SVG | Sí | Sí (cualquier proyecto activo) | Sí, en propios, equipo, grupo o compartidos | Sí, en propios o compartidos | Sí, en cualquier proyecto activo | No |
+| Ver planos, SVG, HTML y cotización PDF | Sí, todas las versiones | Sí, todas las versiones | Sí, todas las versiones de los proyectos que ve | Solo la versión actual de los proyectos que ve | Planos y SVG, todas las versiones | Solo la versión actual del proyecto asignado |
+| Eliminar versión actual de planos | Sí | Sí, en cualquier proyecto activo | No | No | Sí | No |
+| Eliminar versión actual de SVG | Sí | No | No | No | Sí | No |
+| Eliminar versión actual de HTML o cotización | Sí | No | No | No | No | No |
+| Eliminar versiones anteriores de planos y SVG | Sí | Sí, en proyectos activos | Sí, si puede escribir el proyecto | Sí, si puede escribir el proyecto | Sí | No |
+| Eliminar versiones anteriores de HTML o cotización | Sí | Sí, en proyectos activos | Sí, si puede escribir el proyecto | Sí, si puede escribir el proyecto | No | No |
+| Subir o eliminar HTML (no actual) | Sí | Sí, en cualquier proyecto activo | No, solo consulta | No, solo consulta | No | No, solo consulta |
+| Subir o eliminar cotización PDF (no actual) | Sí | Sí, en cualquier proyecto activo | Sí, si puede escribir el proyecto | Sí, si puede escribir el proyecto | No | No |
+| Editar kits | Sí | Sí, si puede leer el proyecto | Igual que ADMIN | Solo si es el dueño | No | No |
+| Cambiar nombre, cliente o referencia Odoo | Sí | Sí, en cualquier proyecto activo | Solo equipo propio (un proyecto de otro semiadmin del grupo no) | No | No | No |
+| Cambiar estado, moneda y tipo de cambio | Sí | Sí, si puede escribir | Sí, si puede escribir | Sí, si puede escribir | No | No |
+| Cambiar mercado nacional / internacional | Sí | Sí | No | No | No | No |
+| Clonar | Sí | Sí, si puede leerlo | Sí, si puede leerlo | Sí, si puede escribirlo | No | No |
+| Compartir | Sí | Sí, en cualquier proyecto activo | Sí, en propios y en los de su equipo o grupo | No | No | No |
+| Archivar (borrado lógico) | Sí | Sí, en cualquier proyecto activo | Sí, si es el dueño | No | No | No |
+| Restaurar archivado | Sí | No | No | No | No | No |
+| Ver bitácora del proyecto | Sí | No | No | No | No | No |
+| PDF Cliente | Sí | Sí | Sí | Sí, si no hay precios pendientes | No | No |
+| PDF Gerencia | Sí | Sí | Sí | No | No | No |
 
 Al compartir, el destino solo puede ser un usuario activo `ADMIN`, `SEMIADMIN` o `COMERCIAL`. Un `VIEWER` no recibe un proyecto por esa vía: su acceso es el campo `assigned_viewer`. La regla de negocio reserva esa asignación al comercial dueño o al superusuario. Hoy no hay un endpoint HTTP que escriba ese campo; el valor se conserva al clonar o al restaurar un backup.
 
@@ -82,19 +86,19 @@ Un usuario que solo tiene el proyecto compartido puede editar líneas, pero no l
 
 El catálogo maestro (categorías, precios, importación Excel, activar o desactivar, historial) lo escriben `ADMIN` y `SUPERUSER`.
 
-| Capacidad | SUPERUSER | ADMIN | SEMIADMIN | COMERCIAL | VIEWER |
-| --- | --- | --- | --- | --- | --- |
-| Consultar ítems liberados | Sí | Sí | Sí | Sí | La API responde, sin precios unitarios |
-| Ver ítems no liberados | Sí | Sí | No (salvo PF anidado dentro de un kit liberado al configurar/cambiar) | No (igual: solo anidado en kit liberado) | No |
-| Ver desglose de precios en KIT / conjuntos | Sí | Sí | No (solo total del conjunto) | No (solo total del conjunto) | No |
-| Ver ítems inactivos | Sí | Sí | No | No | No |
-| Crear o editar categorías e ítems | Sí | Sí | No | No | No |
-| Plantilla telemetría (fijos ONE/EQUIV/ZONE + opciones con/sin default) | Sí | Sí | No | No | No |
-| Marcar «Puede usar telemetría» (no producto final ni TEL; puede tener deps) | Sí | Sí | No | No | No |
-| Activar/editar telemetría del presupuesto (junto a módulos financieros) | Sí | Sí (cualquier proyecto activo) | Sí, si edita presupuesto | Dueño del proyecto | No |
-| Pedir alta o cambio de precio | No hace falta | No hace falta | No | Sí | No |
-| Aprobar esas solicitudes | Sí, todas | Sí, de sus comerciales | Sí, de sus comerciales | No | No |
-| Regularizar prefijos de código | Sí | No | No | No | No |
+| Capacidad | SUPERUSER | ADMIN | SEMIADMIN | COMERCIAL | PLANOS | VIEWER |
+| --- | --- | --- | --- | --- | --- | --- |
+| Consultar ítems liberados | Sí | Sí | Sí | Sí | No | La API responde, sin precios unitarios |
+| Ver ítems no liberados | Sí | Sí | No (salvo PF anidado dentro de un kit liberado al configurar/cambiar) | No (igual: solo anidado en kit liberado) | No | No |
+| Ver desglose de precios en KIT / conjuntos | Sí | Sí | No (solo total del conjunto) | No (solo total del conjunto) | No | No |
+| Ver ítems inactivos | Sí | Sí | No | No | No | No |
+| Crear o editar categorías e ítems | Sí | Sí | No | No | No | No |
+| Plantilla telemetría (fijos ONE/EQUIV/ZONE + opciones con/sin default) | Sí | Sí | No | No | No | No |
+| Marcar «Puede usar telemetría» (no producto final ni TEL; puede tener deps) | Sí | Sí | No | No | No | No |
+| Activar/editar telemetría del presupuesto (junto a módulos financieros) | Sí | Sí (cualquier proyecto activo) | Sí, si edita presupuesto | Dueño del proyecto | No | No |
+| Pedir alta o cambio de precio | No hace falta | No hace falta | No | Sí | No | No |
+| Aprobar esas solicitudes | Sí, todas | Sí, de sus comerciales | Sí, de sus comerciales | No | No | No |
+| Regularizar prefijos de código | Sí | No | No | No | No | No |
 
 Si un comercial cambia el precio unitario de una línea, el precio queda `PENDING` y se conserva el precio ya aprobado. `ADMIN` y `SUPERUSER` aprueban cualquier proyecto. El `SEMIADMIN` aprueba solo si el comercial del proyecto está en su equipo (lo creó él o el superusuario se lo asignó). Mientras haya precios pendientes, el comercial no puede generar el PDF.
 
@@ -126,9 +130,9 @@ Si ningún flag está marcado, el comercial puede activar los módulos en la cot
 
 ## Clientes, empleados y medidas
 
-Cualquier usuario autenticado puede listar y abrir la ficha de clientes (caché Odoo). Crear, editar, refrescar el picker y consultar SUNAT: `ADMIN`, `SEMIADMIN`, `COMERCIAL` y `SUPERUSER`. La importación Excel de clientes es solo `SUPERUSER`. El historial de cambios de un cliente no lo ve el `VIEWER`.
+Cualquier usuario autenticado, salvo `PLANOS`, puede listar y abrir la ficha de clientes (caché Odoo). Crear, editar, refrescar el picker y consultar SUNAT: `ADMIN`, `SEMIADMIN`, `COMERCIAL` y `SUPERUSER`. La importación Excel de clientes es solo `SUPERUSER`. El historial de cambios de un cliente no lo ve el `VIEWER`. `PLANOS` no entra al CRM.
 
-Empleados y unidades de medida: `ADMIN`, `SEMIADMIN` y `SUPERUSER`. Una ficha de empleado se vincula a un usuario que no sea `VIEWER`.
+Empleados y unidades de medida: `ADMIN`, `SEMIADMIN` y `SUPERUSER`. Una ficha de empleado se vincula a un usuario que no sea `VIEWER` (incluye `PLANOS`).
 
 La sincronización Odoo (pull, push y worker expuesto por API) es solo `SUPERUSER`.
 
@@ -138,10 +142,11 @@ Cada usuario guarda `created_by`. El superusuario, además, asigna comerciales a
 
 | Creador | Roles que puede dar de alta |
 | --- | --- |
-| `SUPERUSER` | `ADMIN`, `SEMIADMIN`, `COMERCIAL`, `VIEWER`. La API también acepta otro `SUPERUSER`; el listado de roles del formulario no lo ofrece. |
-| `ADMIN` | `ADMIN`, `SEMIADMIN`, `COMERCIAL`, `VIEWER` |
+| `SUPERUSER` | `ADMIN`, `SEMIADMIN`, `COMERCIAL`, `PLANOS`, `VIEWER`. La API también acepta otro `SUPERUSER`; el listado de roles del formulario no lo ofrece. |
+| `ADMIN` | `ADMIN`, `SEMIADMIN`, `COMERCIAL`, `PLANOS`, `VIEWER` |
 | `SEMIADMIN` | `COMERCIAL` |
 | `COMERCIAL` | `VIEWER` |
+| `PLANOS` | Ninguno |
 | `VIEWER` | Ninguno |
 
 El mismo límite aplica al cambiar el rol de otra persona. Nadie cambia su propio rol desde esa pantalla.
@@ -149,7 +154,7 @@ El mismo límite aplica al cambiar el rol de otra persona. Nadie cambia su propi
 Qué listado ve cada uno:
 
 - `SUPERUSER`: todas las cuentas.
-- `ADMIN`: él mismo, las cuentas que creó, y todos los `SEMIADMIN` y `COMERCIAL`. No ve al `SUPERUSER`.
+- `ADMIN`: él mismo, las cuentas que creó, y todos los `SEMIADMIN`, `COMERCIAL` y `PLANOS`. No ve al `SUPERUSER`.
 - `SEMIADMIN`: él mismo, las cuentas que creó y todos los `COMERCIAL`.
 - `COMERCIAL`: solo las cuentas que él creó (sus `VIEWER`).
 

@@ -115,6 +115,10 @@ export function UserGuidePage() {
                 <strong className="mono">VIEWER</strong> — Solo lectura del proyecto asignado (presupuesto y
                 planos visibles), sin editar ni exportar PDF según política.
               </li>
+              <li>
+                <strong className="mono">PLANOS</strong> — Manejador de planos. Ve la lista de proyectos activos y,
+                en cada uno, solo Planos y SVG: historial, carga y eliminación de versiones actuales e históricas.
+              </li>
             </ul>
           </GuideSection>
 
@@ -284,6 +288,7 @@ export function UserGuidePage() {
                 'Arrastra archivos o usa «Seleccionar archivos» (formatos PDF, DWG, DXF, imágenes, etc., según límites del servidor).',
                 'Visualiza versiones y previsualiza cuando exista enlace firmado.',
                 'Opcional: notas de revisión para cada subida.',
+                'El manejador de planos (PLANOS) entra solo a Planos y SVG, ve el historial y puede subir o eliminar versiones actuales e históricas.',
               ]}
             />
           </GuideSection>

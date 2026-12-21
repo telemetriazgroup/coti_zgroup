@@ -4,7 +4,7 @@ const { body, param, validationResult } = require('express-validator');
 const { validate: uuidValidate } = require('uuid');
 const { pool } = require('../config/db');
 const { requireAuth, requireRole } = require('../middleware/auth');
-const { canManageCatalog, canViewInactiveCatalog } = require('../utils/userRoles');
+const { canManageCatalog, canViewInactiveCatalog, isPlanManager } = require('../utils/userRoles');
 const CATALOG_WRITE_ROLES = ['ADMIN', 'SUPERUSER'];
 const { getCached, setCached, invalidateCatalogCache } = require('../lib/catalogRedis');
 const { buildCatalogXlsx, parseImportBuffer, validateImportRows, applyImportRows } = require('../lib/catalogExcel');
@@ -96,6 +96,15 @@ const upload = multer({
 
 const router = express.Router();
 router.use(requireAuth);
+router.use((req, res, next) => {
+  if (isPlanManager(req.user)) {
+    return res.status(403).json({
+      success: false,
+      error: { code: 'FORBIDDEN', message: 'Este perfil solo accede a planos y SVG' },
+    });
+  }
+  next();
+});
 
 function mapCategory(row) {
   return {

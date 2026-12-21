@@ -21,6 +21,7 @@ const ROLE_LABELS = {
   ADMIN: 'ADMIN',
   SEMIADMIN: 'SEMIADMIN',
   COMERCIAL: 'COMERCIAL',
+  PLANOS: 'Manejador de planos',
   VIEWER: 'VIEWER',
 };
 
@@ -104,7 +105,7 @@ export function UsersPage() {
       if (createForm.telefono) body.telefono = createForm.telefono;
       if (createForm.dni) body.dni = createForm.dni;
     }
-    if (canAssignMarket && createForm.role !== 'VIEWER') {
+    if (canAssignMarket && createForm.role !== 'VIEWER' && createForm.role !== 'PLANOS') {
       body.pricingMarket = createForm.pricingMarket || 'NACIONAL';
     }
     if (canAssignRoles && createForm.role === 'SEMIADMIN') {
@@ -175,7 +176,7 @@ export function UsersPage() {
       if (editForm.password && editForm.password.length >= MIN_PASSWORD_LENGTH) {
         body.password = editForm.password;
       }
-      if (canAssignMarket && editForm.role !== 'VIEWER' && editForm.pricingMarket) {
+      if (canAssignMarket && editForm.role !== 'VIEWER' && editForm.role !== 'PLANOS' && editForm.pricingMarket) {
         body.pricingMarket = editForm.pricingMarket;
       }
       if (canAssignRoles && editForm.role === 'SEMIADMIN') {
@@ -384,7 +385,7 @@ export function UsersPage() {
                     </td>
                     {canAssignRoles && (
                       <td>
-                        {row.role === 'VIEWER' ? (
+                        {row.role === 'VIEWER' || row.role === 'PLANOS' ? (
                           <span className="muted">—</span>
                         ) : (
                           <span className="market-cell">
@@ -490,7 +491,7 @@ export function UsersPage() {
           }
         >
           <p className="muted mono" style={{ fontSize: 12, marginBottom: 10 }}>
-            {`Filas: ${importPreview.total}. Email y contraseña (mín. ${MIN_PASSWORD_LENGTH} caracteres) obligatorios; rol ADMIN/COMERCIAL requiere nombres y`}
+            {`Filas: ${importPreview.total}. Email y contraseña (mín. ${MIN_PASSWORD_LENGTH} caracteres) obligatorios; rol ADMIN/COMERCIAL/PLANOS requiere nombres y`}
             apellidos. La confirmación vuelve a enviar el mismo archivo (las contraseñas no viajan por JSON).{' '}
             {importPreview.canApply ? (
               <span style={{ color: 'var(--green)' }}>Listo para importar.</span>
@@ -643,7 +644,7 @@ export function UsersPage() {
                 Los usuarios VIEWER no tienen ficha de empleado; solo acceso de lectura a proyectos asignados.
               </p>
             )}
-            {canAssignMarket && createForm.role !== 'VIEWER' && (
+            {canAssignMarket && createForm.role !== 'VIEWER' && createForm.role !== 'PLANOS' && (
               <label>
                 <span className="fg-lbl">Precio de mercado de sus cotizaciones</span>
                 <select
@@ -829,7 +830,7 @@ export function UsersPage() {
                 </label>
               </fieldset>
             )}
-            {canAssignMarket && editForm.role !== 'VIEWER' && (
+            {canAssignMarket && editForm.role !== 'VIEWER' && editForm.role !== 'PLANOS' && (
               <label>
                 <span className="fg-lbl">Precio de mercado de sus cotizaciones</span>
                 <select

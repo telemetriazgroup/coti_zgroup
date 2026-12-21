@@ -45,11 +45,12 @@ function PlanEyeIcon() {
 }
 
 export function ProjectsPage() {
-  const { hasRole, user, isAdmin, isSuperuser, canShareProjects, canViewArchivedProjects, hasAdminPanelAccess } =
+  const { hasRole, user, isAdmin, isSuperuser, canShareProjects, canViewArchivedProjects, hasAdminPanelAccess, isPlanManager } =
     useAuth();
   const navigate = useNavigate();
+  const planManager = isPlanManager();
   const canWrite = hasRole('ADMIN', 'SEMIADMIN', 'COMERCIAL', 'SUPERUSER');
-  const showCreatorCol = isSuperuser() || hasAdminPanelAccess();
+  const showCreatorCol = isSuperuser() || hasAdminPanelAccess() || planManager;
   const colCount = showCreatorCol ? 7 : 6;
 
   const [list, setList] = useState([]);
@@ -118,7 +119,7 @@ export function ProjectsPage() {
 
   function openProject(row) {
     if (!row?.id) return;
-    navigate(`/projects/${row.id}/presupuesto`);
+    navigate(planManager ? `/projects/${row.id}/planos` : `/projects/${row.id}/presupuesto`);
   }
 
   function closePlanPreview() {
@@ -371,9 +372,11 @@ export function ProjectsPage() {
           <p className="page-sub muted">
             {isSuperuser()
               ? 'Todos los proyectos · archivados y restauración · auditoría'
-              : user?.role === 'ADMIN'
+                : user?.role === 'ADMIN'
                 ? 'Todos los proyectos activos'
-                : user?.role === 'COMERCIAL'
+                : planManager
+                  ? 'Todos los proyectos activos · solo planos y SVG'
+                  : user?.role === 'COMERCIAL'
                   ? 'Sus proyectos y los que le compartieron'
                   : canWrite
                     ? 'Sus proyectos y los que le compartieron'
@@ -391,6 +394,7 @@ export function ProjectsPage() {
               Ver archivados
             </label>
           )}
+          {!planManager && (
           <button
             type="button"
             className="btn btn-ghost mono"
@@ -399,6 +403,7 @@ export function ProjectsPage() {
           >
             Guía de estados
           </button>
+          )}
           {canWrite && (
             <button
               type="button"
@@ -460,7 +465,7 @@ export function ProjectsPage() {
                     key={row.id}
                     className={(row.deletedAt ? 'row-dim ' : '') + 'proj-row--open'}
                     onDoubleClick={() => openProject(row)}
-                    title="Doble clic para abrir el presupuesto"
+                    title={planManager ? 'Doble clic para abrir los planos' : 'Doble clic para abrir el presupuesto'}
                   >
                     <td>
                       <div className="proj-name-cell">
@@ -528,6 +533,7 @@ export function ProjectsPage() {
                     </td>
                     <td className="actions-cell" onDoubleClick={(e) => e.stopPropagation()}>
                       <div className="proj-actions">
+                        {!planManager && (
                         <Link
                           className="btn-action"
                           to={`/projects/${row.id}/presupuesto`}
@@ -541,6 +547,7 @@ export function ProjectsPage() {
                           </span>
                           Presupuesto
                         </Link>
+                        )}
                         <Link className="btn-action" to={`/projects/${row.id}/planos`} title="Planos técnicos">
                           <span className="btn-action__ic" aria-hidden>
                             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -551,6 +558,18 @@ export function ProjectsPage() {
                           </span>
                           Planos
                         </Link>
+                        {planManager && (
+                        <Link className="btn-action" to={`/projects/${row.id}/svg`} title="Diseños SVG">
+                          <span className="btn-action__ic" aria-hidden>
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                              <rect x="3" y="3" width="18" height="18" rx="2" />
+                              <circle cx="8.5" cy="8.5" r="1.5" />
+                              <path d="M21 15l-5-5L5 21" />
+                            </svg>
+                          </span>
+                          SVG
+                        </Link>
+                        )}
                         {isSuperuser() && (
                           <button
                             type="button"

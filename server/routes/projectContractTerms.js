@@ -1,7 +1,7 @@
 const express = require('express');
 const { pool } = require('../config/db');
 const { requireAuth } = require('../middleware/auth');
-const { canReadProject, canWriteProject } = require('../utils/projectAccess');
+const { canReadProject, canWriteProject, rejectPlanManager } = require('../utils/projectAccess');
 const { loadShareContext } = require('../utils/projectShare');
 const { isSuperuser } = require('../utils/userRoles');
 const { loadCatalog } = require('./contractTerms');
@@ -10,6 +10,7 @@ const router = express.Router();
 router.use(requireAuth);
 
 async function loadProject(req, res, id) {
+  if (rejectPlanManager(req, res)) return null;
   const { rows } = await pool.query(`SELECT * FROM projects WHERE id = $1`, [id]);
   if (!rows[0]) {
     res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Proyecto no encontrado' } });

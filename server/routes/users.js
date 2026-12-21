@@ -64,7 +64,7 @@ async function userManagedBy(actor, targetId) {
   if (actor.role === 'ADMIN') {
     const { rows } = await pool.query(
       `SELECT 1 FROM users u WHERE u.id = $1 AND u.role <> 'SUPERUSER' AND (
-        u.id = $2 OR u.created_by = $2 OR u.role IN ('SEMIADMIN', 'COMERCIAL')
+        u.id = $2 OR u.created_by = $2 OR u.role IN ('SEMIADMIN', 'COMERCIAL', 'PLANOS')
       )`,
       [targetId, actor.id]
     );
@@ -122,6 +122,15 @@ const upload = multer({
 const router = express.Router();
 // Todas las rutas requieren auth
 router.use(requireAuth);
+router.use((req, res, next) => {
+  if (req.user?.role === 'PLANOS') {
+    return res.status(403).json({
+      success: false,
+      error: { code: 'FORBIDDEN', message: 'Este perfil solo accede a planos y SVG' },
+    });
+  }
+  next();
+});
 
 // ─── GET /api/users/viewers — VIEWER activos (asignación a proyectos) ───
 router.get('/viewers', requireRole('ADMIN', 'SEMIADMIN', 'COMERCIAL', 'SUPERUSER'), async (req, res) => {
@@ -232,7 +241,7 @@ router.get('/', requireRole('ADMIN', 'SEMIADMIN', 'COMERCIAL', 'SUPERUSER'), asy
     } else if (req.user.role === 'ADMIN') {
       sql += `
        WHERE u.role <> 'SUPERUSER' AND (
-         u.id = $1 OR u.created_by = $1 OR u.role IN ('SEMIADMIN', 'COMERCIAL')
+         u.id = $1 OR u.created_by = $1 OR u.role IN ('SEMIADMIN', 'COMERCIAL', 'PLANOS')
        )`;
       params.push(req.user.id);
     } else if (req.user.role === 'COMERCIAL') {
@@ -430,13 +439,13 @@ router.get('/:id', async (req, res) => {
 const createValidation = [
   body('email').isEmail().withMessage('Email inválido'),
   body('password').isLength({ min: MIN_PASSWORD_LENGTH }).withMessage(`Contraseña mínimo ${MIN_PASSWORD_LENGTH} caracteres`),
-  body('role').isIn(['SUPERUSER', 'ADMIN', 'SEMIADMIN', 'COMERCIAL', 'VIEWER']).withMessage('Rol inválido'),
+  body('role').isIn(['SUPERUSER', 'ADMIN', 'SEMIADMIN', 'COMERCIAL', 'VIEWER', 'PLANOS']).withMessage('Rol inválido'),
   body('nombres')
-    .if((_, { req }) => ['ADMIN', 'COMERCIAL'].includes(req.body.role))
+    .if((_, { req }) => ['ADMIN', 'COMERCIAL', 'PLANOS', 'SEMIADMIN'].includes(req.body.role))
     .notEmpty()
     .withMessage('Nombres requeridos'),
   body('apellidos')
-    .if((_, { req }) => ['ADMIN', 'COMERCIAL'].includes(req.body.role))
+    .if((_, { req }) => ['ADMIN', 'COMERCIAL', 'PLANOS', 'SEMIADMIN'].includes(req.body.role))
     .notEmpty()
     .withMessage('Apellidos requeridos'),
   body('pricingMarket').optional({ values: 'falsy' }).isIn(['NACIONAL', 'INTERNACIONAL']),

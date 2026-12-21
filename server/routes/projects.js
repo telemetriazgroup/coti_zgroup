@@ -131,6 +131,9 @@ router.get('/:id/finance-edits', async (req, res) => {
       return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Proyecto no encontrado' } });
     }
     const ctx = await loadProjectAccessContext(req.user, pr[0]);
+    if (req.user.role === 'PLANOS') {
+      return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Este perfil solo accede a planos y SVG' } });
+    }
     if (!canReadProject(req.user, pr[0], ctx)) {
       return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Acceso denegado' } });
     }
@@ -953,6 +956,9 @@ router.get('/:id/telemetry', async (req, res) => {
       return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Proyecto no encontrado' } });
     }
     const shareCtx = await loadProjectAccessContext(req.user, rows[0]);
+    if (req.user.role === 'PLANOS') {
+      return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Este perfil solo accede a planos y SVG' } });
+    }
     if (!canReadProject(req.user, rows[0], shareCtx)) {
       return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Acceso denegado' } });
     }

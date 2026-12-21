@@ -106,6 +106,21 @@ router.get('/summary', async (req, res) => {
       });
     }
 
+    if (role === 'PLANOS') {
+      const { rows: pRows } = await pool.query(
+        `SELECT COUNT(*)::int AS n FROM projects p WHERE p.deleted_at IS NULL`
+      );
+      return res.json({
+        success: true,
+        data: {
+          scope: 'plans',
+          projectsActive: pRows[0].n,
+          clientsInMyProjects: 0,
+          pipelineMy: 0,
+        },
+      });
+    }
+
     if (role === 'VIEWER') {
       const { rows: pRows } = await pool.query(
         `SELECT COUNT(*)::int AS n FROM projects p

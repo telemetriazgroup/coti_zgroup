@@ -2,7 +2,13 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api, getBlob, postFormDataWithProgress } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
-import { canWriteProjects, hasAdminPanelAccess, isSuperuser } from '../lib/userRoles';
+import {
+  canManagePlanFiles,
+  canSeePlanHistory,
+  canWriteProjects,
+  isPlanManager,
+  isSuperuser,
+} from '../lib/userRoles';
 import { Modal } from '../components/Modal';
 import { ProjectWorkNav } from '../components/ProjectWorkNav';
 import { QuotationStatusFlow } from '../components/QuotationStatusFlow';
@@ -31,9 +37,10 @@ function onlySvg(fileList) {
 export function ProjectSvgPage() {
   const { projectId } = useParams();
   const { user } = useAuth();
-  const canWrite = canWriteProjects(user);
-  const canSeeHistory = hasAdminPanelAccess(user);
-  const superuser = isSuperuser(user);
+  const canWrite = canManagePlanFiles(user);
+  const canChangeStatus = canWriteProjects(user);
+  const canSeeHistory = canSeePlanHistory(user);
+  const canDeleteCurrent = isSuperuser(user) || isPlanManager(user);
   const viewerMode = user?.role === 'VIEWER';
 
   const [project, setProject] = useState(null);
@@ -192,13 +199,15 @@ export function ProjectSvgPage() {
         </div>
       </div>
 
+      {user?.role !== 'PLANOS' && (
       <QuotationStatusFlow
         projectId={projectId}
         status={project?.status}
-        canWrite={canWrite}
+        canWrite={canChangeStatus}
         viewerMode={viewerMode}
         onStatusChange={(data) => setProject(data)}
       />
+      )}
 
       <ProjectWorkNav />
 
@@ -306,7 +315,7 @@ export function ProjectSvgPage() {
                       <button type="button" className="btn-link mono" onClick={() => openPreview(sv)}>
                         Ver / previsualizar
                       </button>
-                      {canWrite && (!sv.isCurrent || superuser) && (
+                      {canWrite && (!sv.isCurrent || canDeleteCurrent) && (
                         <button
                           type="button"
                           className="btn-link btn-link--danger mono"

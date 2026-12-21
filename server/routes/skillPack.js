@@ -2,7 +2,7 @@ const express = require('express');
 const path = require('path');
 const { pool } = require('../config/db');
 const { requireAuth, requireRole } = require('../middleware/auth');
-const { canReadProject } = require('../utils/projectAccess');
+const { canReadProject, rejectPlanManager } = require('../utils/projectAccess');
 const { loadShareContext } = require('../utils/projectShare');
 const { isSuperuser } = require('../utils/userRoles');
 const storage = require('../services/storage.service');
@@ -43,6 +43,7 @@ function safeDownloadName(value, fallback, requiredExt) {
 }
 
 async function loadProject(req, res, id) {
+  if (rejectPlanManager(req, res)) return null;
   const { rows } = await pool.query(`SELECT * FROM projects WHERE id = $1`, [id]);
   if (!rows[0]) {
     res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Proyecto no encontrado' } });

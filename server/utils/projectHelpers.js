@@ -39,13 +39,14 @@ function mapProject(row, viewerId, viewerRole) {
     isOwner === true;
 
   const canClone =
-    viewerRole === 'SUPERUSER' ||
-    viewerRole === 'ADMIN' ||
-    viewerRole === 'SEMIADMIN' ||
-    isOwner === true ||
-    isShared === true;
+    viewerRole !== 'PLANOS' &&
+    (viewerRole === 'SUPERUSER' ||
+      viewerRole === 'ADMIN' ||
+      viewerRole === 'SEMIADMIN' ||
+      isOwner === true ||
+      isShared === true);
 
-  return {
+  const mapped = {
     id: row.id,
     nombre: row.nombre,
     odooRef: row.odoo_ref,
@@ -88,6 +89,22 @@ function mapProject(row, viewerId, viewerRole) {
     currentPlanMime: row.current_plan_mime || null,
     currentPlanNombre: row.current_plan_nombre || null,
   };
+
+  if (viewerRole === 'PLANOS') {
+    mapped.financeParams = null;
+    mapped.tc = null;
+    mapped.currency = null;
+    mapped.telemetryEnabled = false;
+    mapped.hasPendingPrices = false;
+    mapped.priceApprovalRequested = false;
+    mapped.canEditMetadata = false;
+    mapped.canEditKits = false;
+    mapped.canClone = false;
+    mapped.canViewAudit = false;
+    mapped.clientContactoEmail = null;
+    mapped.clientContactoTelefono = null;
+  }
+  return mapped;
 }
 
 /** SELECT enriquecido para listado/detalle de proyectos. $1 = viewer user id */
@@ -155,6 +172,7 @@ function projectVisibilityWhere(paramRole = '$2', paramUid = '$1', paramIncludeD
   return `(
     ${paramRole} = 'SUPERUSER' OR
     ${paramRole} = 'ADMIN' OR
+    ${paramRole} = 'PLANOS' OR
     (${paramRole} = 'SEMIADMIN' AND (
       p.created_by = ${paramUid}::uuid OR
       EXISTS (SELECT 1 FROM project_shares ps WHERE ps.project_id = p.id AND ps.user_id = ${paramUid}::uuid) OR

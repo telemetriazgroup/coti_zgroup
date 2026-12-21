@@ -5,7 +5,7 @@ const { pool } = require('../config/db');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const { logAuditEvent } = require('../middleware/audit');
 const { getClientIp } = require('../utils/ip');
-const { canReadProject, canWriteProject, canEditProjectKits } = require('../utils/projectAccess');
+const { canReadProject, canWriteProject, canEditProjectKits, rejectPlanManager } = require('../utils/projectAccess');
 const { isSuperuser } = require('../utils/userRoles');
 const { loadShareContext } = require('../utils/projectShare');
 const {
@@ -170,6 +170,7 @@ function itemsResponse(mappedItems, extra = {}) {
 }
 
 async function loadProject(req, res, id) {
+  if (rejectPlanManager(req, res)) return null;
   const { rows } = await pool.query(`SELECT * FROM projects WHERE id = $1`, [id]);
   if (!rows[0]) {
     res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Proyecto no encontrado' } });

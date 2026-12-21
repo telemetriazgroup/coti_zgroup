@@ -5,7 +5,8 @@ import { useAuth } from '../context/AuthContext';
 
 export function ProjectWorkNav() {
   const { projectId } = useParams();
-  const { isAdmin } = useAuth();
+  const { isAdmin, isPlanManager } = useAuth();
+  const planManager = isPlanManager();
   const [planCount, setPlanCount] = useState(null);
   const [svgCount, setSvgCount] = useState(null);
   const [htmlCount, setHtmlCount] = useState(null);
@@ -21,6 +22,7 @@ export function ProjectWorkNav() {
       .get(`/api/projects/${projectId}/svgs`)
       .then((d) => setSvgCount(typeof d.count === 'number' ? d.count : 0))
       .catch(() => setSvgCount(0));
+    if (planManager) return;
     api
       .get(`/api/projects/${projectId}/htmls`)
       .then((d) => setHtmlCount(typeof d.count === 'number' ? d.count : 0))
@@ -29,7 +31,7 @@ export function ProjectWorkNav() {
       .get(`/api/projects/${projectId}/quotes`)
       .then((d) => setQuoteCount(typeof d.count === 'number' ? d.count : 0))
       .catch(() => setQuoteCount(0));
-  }, [projectId]);
+  }, [projectId, planManager]);
 
   useEffect(() => {
     loadCount();
@@ -53,6 +55,7 @@ export function ProjectWorkNav() {
 
   return (
     <nav className="project-work-nav mono" aria-label="Secciones del proyecto">
+      {!planManager && (
       <NavLink
         end
         to={`/projects/${projectId}/presupuesto`}
@@ -62,6 +65,7 @@ export function ProjectWorkNav() {
       >
         Presupuesto
       </NavLink>
+      )}
       <NavLink
         end
         to={`/projects/${projectId}/planos`}
@@ -86,6 +90,8 @@ export function ProjectWorkNav() {
           {svgCount == null ? '…' : svgCount}
         </span>
       </NavLink>
+      {!planManager && (
+      <>
       <NavLink
         end
         to={`/projects/${projectId}/html`}
@@ -120,6 +126,8 @@ export function ProjectWorkNav() {
         >
           SKILL
         </NavLink>
+      )}
+      </>
       )}
     </nav>
   );

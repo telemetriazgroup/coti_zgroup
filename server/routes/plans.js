@@ -6,9 +6,14 @@ const { pool } = require('../config/db');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const { logAuditEvent } = require('../middleware/audit');
 const { getClientIp } = require('../utils/ip');
-const { canReadProject, canWriteProject } = require('../utils/projectAccess');
+const {
+  canReadProject,
+  canManagePlanFiles,
+  canSeePlanHistory,
+  canDeleteCurrentPlanFile,
+} = require('../utils/projectAccess');
 const { loadShareContext } = require('../utils/projectShare');
-const { isSuperuser, isAdmin, hasAdminPanelAccess } = require('../utils/userRoles');
+const { isSuperuser } = require('../utils/userRoles');
 const storage = require('../services/storage.service');
 
 const router = express.Router();
@@ -73,11 +78,6 @@ function safeBasename(name) {
   return b.slice(0, 200).toLowerCase() || 'file';
 }
 
-/** ADMIN, SEMIADMIN y SUPERUSER ven todas las versiones; comercial y viewer solo la actual. */
-function canSeePlanHistory(user) {
-  return hasAdminPanelAccess(user);
-}
-
 function canAccessPlanVersion(user, plan) {
   return canSeePlanHistory(user) || plan.is_current;
 }
@@ -117,7 +117,7 @@ router.get('/:id/plans', async (req, res) => {
         count: countCurrent,
         countVersions: rows.length,
         storageConfigured: storage.isStorageConfigured(),
-        canUpload: canWriteProject(req.user, project, project._shareCtx),
+        canUpload: canManagePlanFiles(req.user, project, project._shareCtx),
         canSeeHistory: seeHistory,
       },
     });
@@ -138,7 +138,7 @@ function runUpload(req, res, next) {
 }
 
 // ─── POST /api/projects/:id/plans ──────────────────────────────
-router.post('/:id/plans', requireRole('ADMIN', 'SEMIADMIN', 'COMERCIAL', 'SUPERUSER'), runUpload, async (req, res) => {
+router.post('/:id/plans', requireRole('ADMIN', 'SEMIADMIN', 'COMERCIAL', 'SUPERUSER', 'PLANOS'), runUpload, async (req, res) => {
   if (!storage.isStorageConfigured()) {
     return res.status(503).json({
       success: false,
@@ -149,7 +149,7 @@ router.post('/:id/plans', requireRole('ADMIN', 'SEMIADMIN', 'COMERCIAL', 'SUPERU
   try {
     const project = await loadProject(req, res, req.params.id);
     if (!project) return;
-    if (!canWriteProject(req.user, project, project._shareCtx)) {
+    if (!canManagePlanFiles(req.user, project, project._shareCtx)) {
       return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Acceso denegado' } });
     }
 
@@ -325,7 +325,7 @@ router.get('/:id/plans/:planId/preview', async (req, res) => {
 });
 
 // ─── DELETE /api/projects/:id/plans/:planId ──────────────────
-router.delete('/:id/plans/:planId', requireRole('ADMIN', 'SEMIADMIN', 'COMERCIAL', 'SUPERUSER'), async (req, res) => {
+router.delete('/:id/plans/:planId', requireRole('ADMIN', 'SEMIADMIN', 'COMERCIAL', 'SUPERUSER', 'PLANOS'), async (req, res) => {
   if (!storage.isStorageConfigured()) {
     return res.status(503).json({
       success: false,
@@ -336,7 +336,7 @@ router.delete('/:id/plans/:planId', requireRole('ADMIN', 'SEMIADMIN', 'COMERCIAL
   try {
     const project = await loadProject(req, res, req.params.id);
     if (!project) return;
-    if (!canWriteProject(req.user, project, project._shareCtx)) {
+    if (!canManagePlanFiles(req.user, project, project._shareCtx)) {
       return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Acceso denegado' } });
     }
 
@@ -348,10 +348,10 @@ router.delete('/:id/plans/:planId', requireRole('ADMIN', 'SEMIADMIN', 'COMERCIAL
       return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Plano no encontrado' } });
     }
     const plan = rows[0];
-    if (plan.is_current && !isAdmin(req.user)) {
+    if (plan.is_current && !canDeleteCurrentPlanFile(req.user)) {
       return res.status(403).json({
         success: false,
-        error: { code: 'FORBIDDEN', message: 'Solo ADMIN o SUPERUSER puede eliminar la versión actual' },
+        error: { code: 'FORBIDDEN', message: 'Solo ADMIN, SUPERUSER o el manejador de planos puede eliminar la versión actual' },
       });
     }
     const nombreOriginal = plan.nombre_original;

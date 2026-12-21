@@ -10,6 +10,15 @@ const { assertUniqueDescription } = require('../lib/catalogItemUniqueness');
 
 const router = express.Router();
 router.use(requireAuth);
+router.use((req, res, next) => {
+  if (req.user?.role === 'PLANOS') {
+    return res.status(403).json({
+      success: false,
+      error: { code: 'FORBIDDEN', message: 'Este perfil solo accede a planos y SVG' },
+    });
+  }
+  next();
+});
 
 function mapRequest(row) {
   return {

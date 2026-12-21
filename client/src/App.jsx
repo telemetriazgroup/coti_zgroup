@@ -1,5 +1,5 @@
 import React from 'react';
-import { Routes, Route, Navigate, Outlet } from 'react-router-dom';
+import { Routes, Route, Navigate, Outlet, useParams } from 'react-router-dom';
 import { useAuth } from './context/AuthContext';
 import { LoginPage } from './pages/LoginPage';
 import { AppShell } from './layout/AppShell';
@@ -28,6 +28,42 @@ import { TelemetryPage } from './pages/TelemetryPage';
 import { ContractConditionsPage } from './pages/ContractConditionsPage';
 import { ContractTermsPage } from './pages/ContractTermsPage';
 
+function RequirePlanWorkspace({ children }) {
+  const { user, ready, isPlanManager } = useAuth();
+  const { projectId } = useParams();
+  if (!ready) {
+    return (
+      <div className="boot-screen">
+        <div className="boot-spinner" />
+        <p className="boot-text mono">Cargando…</p>
+      </div>
+    );
+  }
+  if (!user) return <Navigate to="/login" replace />;
+  if (isPlanManager()) return <Navigate to={`/projects/${projectId}/planos`} replace />;
+  return children;
+}
+
+function RequireNotPlanManager({ children }) {
+  const { user, ready, isPlanManager } = useAuth();
+  if (!ready) {
+    return (
+      <div className="boot-screen">
+        <div className="boot-spinner" />
+        <p className="boot-text mono">Cargando…</p>
+      </div>
+    );
+  }
+  if (!user) return <Navigate to="/login" replace />;
+  if (isPlanManager()) return <Navigate to="/projects" replace />;
+  return children;
+}
+
+function HomeRedirect() {
+  const { isPlanManager } = useAuth();
+  return <Navigate to={isPlanManager() ? '/projects' : '/dashboard'} replace />;
+}
+
 function RequireAuth() {
   const { user, ready } = useAuth();
   if (!ready) {
@@ -53,7 +89,7 @@ function RequireSuperuser() {
     );
   }
   if (!user) return <Navigate to="/login" replace />;
-  if (!isSuperuser()) return <Navigate to="/dashboard" replace />;
+  if (!isSuperuser()) return <Navigate to={user.role === 'PLANOS' ? '/projects' : '/dashboard'} replace />;
   return <Outlet />;
 }
 
@@ -68,7 +104,9 @@ function RequireUserManager() {
     );
   }
   if (!user) return <Navigate to="/login" replace />;
-  if (!hasRole('ADMIN', 'SEMIADMIN', 'SUPERUSER', 'COMERCIAL')) return <Navigate to="/dashboard" replace />;
+  if (!hasRole('ADMIN', 'SEMIADMIN', 'SUPERUSER', 'COMERCIAL')) {
+    return <Navigate to={user.role === 'PLANOS' ? '/projects' : '/dashboard'} replace />;
+  }
   return <Outlet />;
 }
 
@@ -83,7 +121,7 @@ function RequireAdminPanel() {
     );
   }
   if (!user) return <Navigate to="/login" replace />;
-  if (!hasAdminPanelAccess()) return <Navigate to="/dashboard" replace />;
+  if (!hasAdminPanelAccess()) return <Navigate to={user.role === 'PLANOS' ? '/projects' : '/dashboard'} replace />;
   return <Outlet />;
 }
 
@@ -98,7 +136,7 @@ function RequireFullAdmin() {
     );
   }
   if (!user) return <Navigate to="/login" replace />;
-  if (!isAdmin()) return <Navigate to="/dashboard" replace />;
+  if (!isAdmin()) return <Navigate to={user.role === 'PLANOS' ? '/projects' : '/dashboard'} replace />;
   return <Outlet />;
 }
 
@@ -113,7 +151,9 @@ function RequireTeamAssign() {
     );
   }
   if (!user) return <Navigate to="/login" replace />;
-  if (!hasRole('SUPERUSER', 'SEMIADMIN')) return <Navigate to="/dashboard" replace />;
+  if (!hasRole('SUPERUSER', 'SEMIADMIN')) {
+    return <Navigate to={user.role === 'PLANOS' ? '/projects' : '/dashboard'} replace />;
+  }
   return <Outlet />;
 }
 
@@ -123,17 +163,66 @@ export function App() {
       <Route path="/login" element={<LoginPage />} />
       <Route path="/" element={<RequireAuth />}>
         <Route element={<AppShell />}>
-          <Route index element={<Navigate to="dashboard" replace />} />
-          <Route path="dashboard" element={<DashboardPage />} />
+          <Route index element={<HomeRedirect />} />
+          <Route
+            path="dashboard"
+            element={
+              <RequireNotPlanManager>
+                <DashboardPage />
+              </RequireNotPlanManager>
+            }
+          />
           <Route path="projects" element={<ProjectsPage />} />
-          <Route path="projects/:projectId/presupuesto" element={<ProjectBudgetPage />} />
+          <Route
+            path="projects/:projectId/presupuesto"
+            element={
+              <RequirePlanWorkspace>
+                <ProjectBudgetPage />
+              </RequirePlanWorkspace>
+            }
+          />
           <Route path="projects/:projectId/planos" element={<ProjectPlansPage />} />
           <Route path="projects/:projectId/svg" element={<ProjectSvgPage />} />
-          <Route path="projects/:projectId/skill" element={<ProjectSkillPage />} />
-          <Route path="projects/:projectId/html" element={<ProjectHtmlPage />} />
-          <Route path="projects/:projectId/cotizacion" element={<ProjectQuotePage />} />
-          <Route path="catalog" element={<CatalogPage />} />
-          <Route path="clients" element={<ClientsPage />} />
+          <Route
+            path="projects/:projectId/skill"
+            element={
+              <RequirePlanWorkspace>
+                <ProjectSkillPage />
+              </RequirePlanWorkspace>
+            }
+          />
+          <Route
+            path="projects/:projectId/html"
+            element={
+              <RequirePlanWorkspace>
+                <ProjectHtmlPage />
+              </RequirePlanWorkspace>
+            }
+          />
+          <Route
+            path="projects/:projectId/cotizacion"
+            element={
+              <RequirePlanWorkspace>
+                <ProjectQuotePage />
+              </RequirePlanWorkspace>
+            }
+          />
+          <Route
+            path="catalog"
+            element={
+              <RequireNotPlanManager>
+                <CatalogPage />
+              </RequireNotPlanManager>
+            }
+          />
+          <Route
+            path="clients"
+            element={
+              <RequireNotPlanManager>
+                <ClientsPage />
+              </RequireNotPlanManager>
+            }
+          />
           <Route path="profile" element={<ProfilePage />} />
           <Route path="guia" element={<UserGuidePage />} />
           <Route element={<RequireSuperuser />}>

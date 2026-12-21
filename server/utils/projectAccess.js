@@ -1,4 +1,4 @@
-const { isSuperuser, isAdminLikeRole, canViewArchivedProjects } = require('./userRoles');
+const { isSuperuser, isAdminLikeRole, isPlanManager, canViewArchivedProjects } = require('./userRoles');
 
 function isProjectOwner(user, row) {
   if (isSuperuser(user)) return true;
@@ -8,6 +8,7 @@ function isProjectOwner(user, row) {
 function canReadProject(user, row, ctx = {}) {
   if (isSuperuser(user)) return true;
   if (user.role === 'ADMIN') return true;
+  if (isPlanManager(user)) return true;
   if (user.role === 'VIEWER' && row.assigned_viewer === user.id) return true;
   if (row.created_by === user.id) return true;
   if (ctx.isSharedWithMe) return true;
@@ -77,6 +78,34 @@ function canViewProjectAudit(user) {
   return isSuperuser(user);
 }
 
+/** Subir o borrar planos/SVG: escritura del proyecto, o manejador de planos sobre un proyecto visible. */
+function canManagePlanFiles(user, row, ctx = {}) {
+  if (isPlanManager(user)) return canReadProject(user, row, ctx);
+  return canWriteProject(user, row, ctx);
+}
+
+/** Historial de versiones de planos/SVG. */
+function canSeePlanHistory(user) {
+  return user?.role === 'ADMIN' || user?.role === 'SEMIADMIN' || isSuperuser(user) || isPlanManager(user);
+}
+
+/** Borrar la versión actual de un plano o SVG. */
+function canDeleteCurrentPlanFile(user) {
+  if (isPlanManager(user)) return true;
+  if (user?.role === 'ADMIN' || isSuperuser(user)) return true;
+  return false;
+}
+
+/** El manejador de planos no entra a presupuesto, PDF, HTML ni cotización. */
+function rejectPlanManager(req, res) {
+  if (!isPlanManager(req.user)) return false;
+  res.status(403).json({
+    success: false,
+    error: { code: 'FORBIDDEN', message: 'Este perfil solo accede a planos y SVG' },
+  });
+  return true;
+}
+
 module.exports = {
   isProjectOwner,
   canReadProject,
@@ -87,4 +116,8 @@ module.exports = {
   canEditProjectKits,
   canEditProjectMetadata,
   canViewProjectAudit,
+  canManagePlanFiles,
+  canSeePlanHistory,
+  canDeleteCurrentPlanFile,
+  rejectPlanManager,
 };

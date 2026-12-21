@@ -6,9 +6,13 @@ const { pool } = require('../config/db');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const { logAuditEvent } = require('../middleware/audit');
 const { getClientIp } = require('../utils/ip');
-const { canReadProject, canWriteProject } = require('../utils/projectAccess');
+const {
+  canReadProject,
+  canManagePlanFiles,
+  canSeePlanHistory,
+} = require('../utils/projectAccess');
 const { loadShareContext } = require('../utils/projectShare');
-const { isSuperuser, hasAdminPanelAccess } = require('../utils/userRoles');
+const { isSuperuser } = require('../utils/userRoles');
 const storage = require('../services/storage.service');
 
 const router = express.Router();
@@ -76,13 +80,8 @@ function looksLikeSvg(buffer) {
   return /<svg[\s>]/i.test(text);
 }
 
-/** ADMIN, SEMIADMIN y SUPERUSER ven todas las versiones; comercial y viewer solo la actual. */
-function canSeeSvgHistory(user) {
-  return hasAdminPanelAccess(user);
-}
-
 function canAccessSvgVersion(user, svg) {
-  return canSeeSvgHistory(user) || svg.is_current;
+  return canSeePlanHistory(user) || svg.is_current;
 }
 
 router.get('/:id/svgs', async (req, res) => {
@@ -90,7 +89,7 @@ router.get('/:id/svgs', async (req, res) => {
     const project = await loadProject(req, res, req.params.id);
     if (!project) return;
 
-    const seeHistory = canSeeSvgHistory(req.user);
+    const seeHistory = canSeePlanHistory(req.user);
     const sql = seeHistory
       ? `SELECT p.*, u.email AS uploaded_by_email
          FROM project_svgs p
@@ -118,7 +117,7 @@ router.get('/:id/svgs', async (req, res) => {
         count: cc[0].n,
         countVersions: rows.length,
         storageConfigured: storage.isStorageConfigured(),
-        canUpload: canWriteProject(req.user, project, project._shareCtx),
+        canUpload: canManagePlanFiles(req.user, project, project._shareCtx),
         canSeeHistory: seeHistory,
       },
     });
@@ -138,7 +137,7 @@ function runUpload(req, res, next) {
   });
 }
 
-router.post('/:id/svgs', requireRole('ADMIN', 'SEMIADMIN', 'COMERCIAL', 'SUPERUSER'), runUpload, async (req, res) => {
+router.post('/:id/svgs', requireRole('ADMIN', 'SEMIADMIN', 'COMERCIAL', 'SUPERUSER', 'PLANOS'), runUpload, async (req, res) => {
   if (!storage.isStorageConfigured()) {
     return res.status(503).json({
       success: false,
@@ -149,7 +148,7 @@ router.post('/:id/svgs', requireRole('ADMIN', 'SEMIADMIN', 'COMERCIAL', 'SUPERUS
   try {
     const project = await loadProject(req, res, req.params.id);
     if (!project) return;
-    if (!canWriteProject(req.user, project, project._shareCtx)) {
+    if (!canManagePlanFiles(req.user, project, project._shareCtx)) {
       return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Acceso denegado' } });
     }
 
@@ -294,7 +293,7 @@ router.get('/:id/svgs/:svgId/file', async (req, res) => {
   }
 });
 
-router.delete('/:id/svgs/:svgId', requireRole('ADMIN', 'SEMIADMIN', 'COMERCIAL', 'SUPERUSER'), async (req, res) => {
+router.delete('/:id/svgs/:svgId', requireRole('ADMIN', 'SEMIADMIN', 'COMERCIAL', 'SUPERUSER', 'PLANOS'), async (req, res) => {
   if (!storage.isStorageConfigured()) {
     return res.status(503).json({
       success: false,
@@ -305,7 +304,7 @@ router.delete('/:id/svgs/:svgId', requireRole('ADMIN', 'SEMIADMIN', 'COMERCIAL',
   try {
     const project = await loadProject(req, res, req.params.id);
     if (!project) return;
-    if (!canWriteProject(req.user, project, project._shareCtx)) {
+    if (!canManagePlanFiles(req.user, project, project._shareCtx)) {
       return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Acceso denegado' } });
     }
 
@@ -317,10 +316,10 @@ router.delete('/:id/svgs/:svgId', requireRole('ADMIN', 'SEMIADMIN', 'COMERCIAL',
       return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'SVG no encontrado' } });
     }
     const svg = rows[0];
-    if (svg.is_current && !isSuperuser(req.user)) {
+    if (svg.is_current && !(isSuperuser(req.user) || req.user.role === 'PLANOS')) {
       return res.status(403).json({
         success: false,
-        error: { code: 'FORBIDDEN', message: 'Solo el SUPERUSER puede eliminar la versión actual' },
+        error: { code: 'FORBIDDEN', message: 'Solo el SUPERUSER o el manejador de planos puede eliminar la versión actual' },
       });
     }
     const nombreOriginal = svg.nombre_original;

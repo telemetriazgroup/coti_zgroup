@@ -10,6 +10,7 @@ import {
   canViewArchivedProjects as checkCanViewArchivedProjects,
   canViewInactiveCatalog as checkCanViewInactiveCatalog,
   canChangeQuotationMarket as checkCanChangeQuotationMarket,
+  isPlanManager as checkPlanManager,
 } from '../lib/userRoles';
 
 const AuthContext = createContext(null);
@@ -62,7 +63,7 @@ export function AuthProvider({ children }) {
       } catch {
         /* ignore */
       }
-      navigate('/dashboard', { replace: true });
+      navigate(data.user?.role === 'PLANOS' ? '/projects' : '/dashboard', { replace: true });
     },
     [navigate]
   );
@@ -137,6 +138,7 @@ export function AuthProvider({ children }) {
       canViewArchivedProjects: () => checkCanViewArchivedProjects(user),
       canViewInactiveCatalog: () => checkCanViewInactiveCatalog(user),
       canChangeQuotationMarket: () => checkCanChangeQuotationMarket(user),
+      isPlanManager: () => checkPlanManager(user),
     }),
     [user, ready, login, logout, refreshProfile, startImpersonation, stopImpersonation]
   );

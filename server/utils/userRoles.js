@@ -6,6 +6,11 @@ function isSemiAdmin(user) {
   return user?.role === 'SEMIADMIN';
 }
 
+/** Manejador de planos: lista proyectos y opera solo planos/SVG. */
+function isPlanManager(user) {
+  return user?.role === 'PLANOS';
+}
+
 /** ADMIN estricto (no incluye SEMIADMIN). */
 function isAdmin(user) {
   return user?.role === 'ADMIN' || isSuperuser(user);
@@ -65,6 +70,7 @@ function canChangeUserEmail(user) {
 module.exports = {
   isSuperuser,
   isSemiAdmin,
+  isPlanManager,
   isAdmin,
   hasAdminPanelAccess,
   canManageCatalog,

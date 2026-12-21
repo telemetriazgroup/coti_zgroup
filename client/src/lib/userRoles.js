@@ -6,6 +6,11 @@ export function isSemiAdmin(user) {
   return user?.role === 'SEMIADMIN';
 }
 
+/** Manejador de planos: lista proyectos y opera solo planos/SVG. */
+export function isPlanManager(user) {
+  return user?.role === 'PLANOS';
+}
+
 /** ADMIN estricto (no incluye SEMIADMIN). */
 export function isAdmin(user) {
   return user?.role === 'ADMIN' || isSuperuser(user);
@@ -45,6 +50,21 @@ export function canViewInactiveCatalog(user) {
 
 export function canWriteProjects(user) {
   return hasAdminPanelAccess(user) || user?.role === 'COMERCIAL';
+}
+
+/** Subir planos/SVG: quien escribe el proyecto, o el manejador de planos. */
+export function canManagePlanFiles(user) {
+  return canWriteProjects(user) || isPlanManager(user);
+}
+
+/** Historial de planos/SVG: panel admin o manejador de planos. */
+export function canSeePlanHistory(user) {
+  return hasAdminPanelAccess(user) || isPlanManager(user);
+}
+
+/** Borrar versión actual de planos y SVG: ADMIN, SUPERUSER o manejador de planos. */
+export function canDeleteCurrentPlanFiles(user) {
+  return isAdmin(user) || isPlanManager(user);
 }
 
 export function canWriteClients(user) {

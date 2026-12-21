@@ -34,11 +34,13 @@ describe('correo y clave temporal', () => {
   });
 
   it('ADMIN crea ADMIN, SEMIADMIN y COMERCIAL; no crea SUPERUSER', () => {
-    assert.deepStrictEqual(allowedCreateRoles('ADMIN'), ['ADMIN', 'SEMIADMIN', 'COMERCIAL', 'VIEWER']);
+    assert.deepStrictEqual(allowedCreateRoles('ADMIN'), ['ADMIN', 'SEMIADMIN', 'COMERCIAL', 'PLANOS', 'VIEWER']);
     assert.strictEqual(canCreateRole('ADMIN', 'ADMIN'), true);
     assert.strictEqual(canCreateRole('ADMIN', 'SEMIADMIN'), true);
     assert.strictEqual(canCreateRole('ADMIN', 'COMERCIAL'), true);
+    assert.strictEqual(canCreateRole('ADMIN', 'PLANOS'), true);
     assert.strictEqual(canCreateRole('ADMIN', 'SUPERUSER'), false);
+    assert.strictEqual(canCreateRole('PLANOS', 'VIEWER'), false);
     assert.strictEqual(canCreateRole('SEMIADMIN', 'ADMIN'), false);
   });
 

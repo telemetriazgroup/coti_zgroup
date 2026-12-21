@@ -49,6 +49,15 @@ const upload = multer({
 const router = express.Router();
 router.use(requireAuth);
 router.use((req, res, next) => {
+  if (req.user?.role === 'PLANOS') {
+    return res.status(403).json({
+      success: false,
+      error: { code: 'FORBIDDEN', message: 'Este perfil solo accede a planos y SVG' },
+    });
+  }
+  next();
+});
+router.use((req, res, next) => {
   res.set('Cache-Control', 'no-store');
   next();
 });

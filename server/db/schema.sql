@@ -15,7 +15,7 @@ CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
 -- ─── ENUM TYPES ────────────────────────────────────────────────
 
-CREATE TYPE user_role AS ENUM ('SUPERUSER', 'ADMIN', 'SEMIADMIN', 'COMERCIAL', 'VIEWER');
+CREATE TYPE user_role AS ENUM ('SUPERUSER', 'ADMIN', 'SEMIADMIN', 'COMERCIAL', 'VIEWER', 'PLANOS');
 
 CREATE TYPE project_status AS ENUM (
   'BORRADOR',

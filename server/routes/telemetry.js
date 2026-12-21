@@ -14,6 +14,15 @@ const router = express.Router();
 const WRITE = ['ADMIN', 'SUPERUSER'];
 
 router.use(requireAuth);
+router.use((req, res, next) => {
+  if (req.user?.role === 'PLANOS') {
+    return res.status(403).json({
+      success: false,
+      error: { code: 'FORBIDDEN', message: 'Este perfil solo accede a planos y SVG' },
+    });
+  }
+  next();
+});
 
 // ─── GET /api/telemetry/template — plantilla activa (lectura autenticada para presupuesto)
 router.get('/template', async (req, res) => {
