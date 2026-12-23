@@ -20,7 +20,7 @@ async function recordFinanceEdit(projectId, actorId, db = pool) {
 async function listFinanceEdits(projectId, limit = 12) {
   const n = Math.min(30, Math.max(1, Number(limit) || 12));
   const { rows } = await pool.query(
-    `SELECT e.id, e.created_at, u.email AS actor_email,
+    `SELECT e.id, e.created_at, u.email AS actor_email, u.role AS actor_role,
             TRIM(CONCAT(emp.nombres, ' ', emp.apellidos)) AS actor_name
      FROM project_finance_edits e
      LEFT JOIN users u ON u.id = e.actor_id
@@ -35,6 +35,7 @@ async function listFinanceEdits(projectId, limit = 12) {
     createdAt: row.created_at,
     actorEmail: row.actor_email || null,
     actorName: row.actor_name && String(row.actor_name).trim() ? String(row.actor_name).trim() : null,
+    actorRole: row.actor_role || null,
   }));
 }
 

@@ -25,7 +25,12 @@ const {
   loadUserFlags,
   pickCommercialShowPatch,
 } = require('../lib/commercialVisibility');
-const { pickSemiAdminFinancePatch } = require('../lib/financeAccess');
+const {
+  pickSemiAdminFinancePatch,
+  pickSemiAdminModuleTogglePatch,
+  semiadminMayToggleFinanceModules,
+  stampFinanceModuleSetters,
+} = require('../lib/financeAccess');
 const { getFinanceDefaults } = require('../lib/financeDefaults');
 const { stableJson, recordFinanceEdit, listFinanceEdits } = require('../lib/financeEdits');
 const { listUnreviewedRecentProjects, markProjectReviewed } = require('../lib/adminRecentProjects');
@@ -801,11 +806,24 @@ router.put('/:id', requireRole('ADMIN', 'SEMIADMIN', 'COMERCIAL', 'SUPERUSER'), 
         }
       } else if (req.user.role === 'SEMIADMIN') {
         const patch = pickSemiAdminFinancePatch(financeParams);
-        if (Object.keys(patch).length > 0) {
-          nextFinance = { ...prevFinance, ...patch };
+        const toggles = pickSemiAdminModuleTogglePatch(financeParams, prevFinance, {
+          allowedScope: semiadminMayToggleFinanceModules(req.user, pr[0], shareCtx),
+        });
+        if (toggles.errorCode) {
+          return res.status(403).json({
+            success: false,
+            error: { code: toggles.errorCode, message: toggles.message },
+          });
+        }
+        const mergedPatch = { ...patch, ...toggles.patch };
+        if (Object.keys(mergedPatch).length > 0) {
+          nextFinance = { ...prevFinance, ...mergedPatch };
         }
       } else {
         nextFinance = financeParams;
+      }
+      if (nextFinance) {
+        nextFinance = stampFinanceModuleSetters(prevFinance, nextFinance, req.user.role);
       }
       if (nextFinance && stableJson(nextFinance) !== stableJson(prevFinance)) {
         fields.push(`finance_params = $${i++}`);

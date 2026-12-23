@@ -1967,6 +1967,7 @@ export function ProjectBudgetPage() {
                                 </span>
                                 <span className="mono budget-line-meta__v">
                                   {formatItemTraceUser(ed.actorName, ed.actorEmail)}
+                                  {ed.actorRole ? ` · ${ed.actorRole}` : ''}
                                   {ed.createdAt
                                     ? ` · ${new Date(ed.createdAt).toLocaleString('es-PE')}`
                                     : ''}
@@ -2301,6 +2302,7 @@ export function ProjectBudgetPage() {
                                   ? parsePriceDraft(dr.unitPrice) ?? Number(row.unitPrice)
                                   : Number(row.unitPrice);
                                 const showListRef =
+                                  !isInstallBundle &&
                                   row.officialUnitPrice != null &&
                                   unitPricesDiffer(row.officialUnitPrice, cur);
                                 return (
@@ -2559,7 +2561,7 @@ export function ProjectBudgetPage() {
         commercialM1Locked={commercialM1Locked}
         tc={project?.tc != null ? Number(project.tc) : 3.75}
         onTcChange={canWrite && !isCommercial ? handleTcChange : undefined}
-        financeEditableKeys={resolveFinanceEditableKeys(user)}
+        financeEditableKeys={resolveFinanceEditableKeys(user, project)}
         finPanelClassName="zgroup-scroll"
         financeDirty={financeDirty}
         financeSaving={financeSaving}

@@ -71,9 +71,10 @@ async function loadExportPayload(projectId) {
   if (!pr[0]) throw new Error('Proyecto no encontrado');
 
   const { rows: items } = await pool.query(
-    `SELECT pi.*, cc.nombre AS category_nombre
+    `SELECT pi.*, cc.nombre AS category_nombre, b.bundle_kind
      FROM project_items pi
      LEFT JOIN catalog_categories cc ON cc.id = pi.category_id
+     LEFT JOIN project_item_bundles b ON b.id = pi.bundle_id
      WHERE pi.project_id = $1 ORDER BY pi.sort_order ASC, pi.created_at ASC`,
     [projectId]
   );
@@ -654,7 +655,13 @@ function buildGerenciaPartidasBloque(items, m1) {
   </tr>`;
   const fmtRefPrices = (it) => {
     const asum = Number(it.unit_price);
-    const off = it.official_unit_price != null ? Number(it.official_unit_price) : asum;
+    const installHeader = it.is_bundle_header === true && String(it.bundle_kind || '') === 'INSTALL';
+    // En INSTALL, official_unit_price es el precio del principal; el cobrado es el conjunto.
+    const off = installHeader
+      ? asum
+      : it.official_unit_price != null
+        ? Number(it.official_unit_price)
+        : asum;
     const diff = Math.abs(off - asum) > 0.005;
     const listCell = diff
       ? `<span style="text-decoration:line-through;color:#a0aec0;font-size:7.5pt">${fmtUsd(off)}</span>`

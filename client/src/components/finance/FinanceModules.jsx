@@ -631,6 +631,11 @@ export function FinanceModules({
                 type="checkbox"
                 checked={p.enableCp === true}
                 disabled={hideSensitive || paramLocked('enableCp')}
+                title={
+                  p.cpModuleSetByRole === 'ADMIN'
+                    ? 'Corto plazo configurado por un administrador'
+                    : undefined
+                }
                 onChange={(e) => {
                   const on = e.target.checked;
                   patch(on ? { enableCp: true } : { enableCp: false, commercialShowCp: false });
@@ -646,6 +651,11 @@ export function FinanceModules({
                 type="checkbox"
                 checked={p.enableLp === true}
                 disabled={hideSensitive || paramLocked('enableLp')}
+                title={
+                  p.lpModuleSetByRole === 'ADMIN'
+                    ? 'Largo plazo configurado por un administrador'
+                    : undefined
+                }
                 onChange={(e) => {
                   const on = e.target.checked;
                   patch(on ? { enableLp: true } : { enableLp: false, commercialShowLp: false });

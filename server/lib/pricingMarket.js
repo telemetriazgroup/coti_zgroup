@@ -85,11 +85,28 @@ async function recalcProjectPricesForMarket(projectId, market, client) {
     }
   }
 
+  // El principal INSTALL acaba de recibir el precio de catálogo del mercado.
+  await q(
+    `UPDATE project_items pi
+     SET approved_unit_price = pi.unit_price, price_status = 'APPROVED', updated_at = NOW()
+     FROM project_item_bundles b
+     WHERE pi.bundle_id = b.id
+       AND b.project_id = $1
+       AND b.bundle_kind = 'INSTALL'
+       AND pi.is_bundle_header = true`,
+    [projectId]
+  );
+
+  const { recalcBundleHeaderTotals } = require('./projectItemBundles');
   const { rows: bundles } = await q(
-    `SELECT id, discount_pct FROM project_item_bundles WHERE project_id = $1`,
+    `SELECT id, discount_pct, bundle_kind FROM project_item_bundles WHERE project_id = $1`,
     [projectId]
   );
   for (const b of bundles) {
+    if (b.bundle_kind === 'INSTALL') {
+      await recalcBundleHeaderTotals(conn, b.id, { discountPct: 0 });
+      continue;
+    }
     const { rows: comps } = await q(
       `SELECT unit_price, qty FROM project_items
        WHERE bundle_id = $1 AND is_bundle_component = true`,

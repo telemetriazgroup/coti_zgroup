@@ -113,13 +113,6 @@ async function createInstallBundle(
     });
   }
 
-  const componentsTotal = computeLinesTotal(
-    depLines.map((l) => ({ qty: l.qty, unitPrice: l.unitPrice, included: true }))
-  );
-  const headerSubtotal = Math.round((headerPrice * mainQty + componentsTotal) * 100) / 100;
-  // Precio unitario de cabecera = total conjunto / qty (como kits net)
-  const headerUnitForBundle = Math.round((headerSubtotal / mainQty) * 100) / 100;
-
   const formCode = bundle.selectedFormCode || '';
   const formLabel = bundle.selectedFormLabel || formCode;
   const displayName = `${String(main.descripcion || '').trim()} [${formCode}]`.slice(0, 300);
@@ -141,7 +134,7 @@ async function createInstallBundle(
       catalogItemId,
       formCode.slice(0, 50) || '1',
       displayName,
-      headerUnitForBundle,
+      headerPrice,
       mainQty,
       bundleSort[0].n,
       userId,
@@ -164,8 +157,10 @@ async function createInstallBundle(
     `INSERT INTO project_items
       (project_id, catalog_item_id, codigo, descripcion, unidad, tipo, unit_price, official_unit_price,
        qty, is_custom, sort_order, category_id, apply_adjustment, created_by, updated_by,
-       bundle_id, is_bundle_header, is_bundle_component, qty_per_main)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, false, $10, $11, $12, $13, $13, $14, true, false, 1)
+       bundle_id, is_bundle_header, is_bundle_component, qty_per_main,
+       price_status, approved_unit_price)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, false, $10, $11, $12, $13, $13, $14, true, false, 1,
+             'APPROVED', $7)
      RETURNING id`,
     [
       projectId,
@@ -174,7 +169,7 @@ async function createInstallBundle(
       displayName,
       clip(main.unidad, 30) || 'UND',
       main.tipo,
-      headerUnitForBundle,
+      headerPrice,
       listPrice,
       mainQty,
       sortOrder++,
@@ -310,7 +305,10 @@ async function fetchInstallBundleEditPayload(projectId, bundleId, client = null)
               descripcion: header.descripcion,
               unidad: header.unidad,
               tipo: header.tipo,
-              unitPrice: Number(header.unit_price),
+              unitPrice:
+                header.approved_unit_price != null
+                  ? Number(header.approved_unit_price)
+                  : Number(header.unit_price),
               qty: Number(header.qty),
               isMain: true,
               qtyPerMain: 1,
@@ -472,7 +470,9 @@ async function updateInstallBundleInPlace(
 
   await client.query(
     `UPDATE project_items SET
-       descripcion = $1, qty = $2, official_unit_price = $3, updated_at = NOW(), updated_by = $4
+       descripcion = $1, qty = $2, unit_price = $3, official_unit_price = $3,
+       approved_unit_price = $3, price_status = 'APPROVED',
+       updated_at = NOW(), updated_by = $4
      WHERE id = $5`,
     [displayName, nextQty, listPrice, userId, header.id]
   );

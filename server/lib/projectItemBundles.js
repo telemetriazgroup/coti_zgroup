@@ -268,8 +268,71 @@ function rowCoversNestedKit(compRows, kitId, kitCodigo) {
   });
 }
 
+/** Precio unitario de cabecera INSTALL = (principal × qty + dependencias) / qty. */
+function installHeaderUnitPrice(principalUnit, qty, componentsTotal) {
+  const q = Math.max(0.001, Number(qty) || 1);
+  const principal = Number(principalUnit) || 0;
+  const comps = Number(componentsTotal) || 0;
+  const total = Math.round((principal * q + comps) * 100) / 100;
+  return Math.round((total / q) * 100) / 100;
+}
+
+async function recalcInstallBundleHeaderTotals(client, bundleId) {
+  const q = client.query.bind(client);
+  const { rows: headerRows } = await q(
+    `SELECT id, qty, unit_price, official_unit_price, approved_unit_price
+     FROM project_items
+     WHERE bundle_id = $1 AND is_bundle_header = true`,
+    [bundleId]
+  );
+  const header = headerRows[0];
+  if (!header) return { gross: 0, net: 0, discountPct: 0 };
+
+  const { rows: comps } = await q(
+    `SELECT unit_price, qty FROM project_items
+     WHERE bundle_id = $1 AND is_bundle_component = true`,
+    [bundleId]
+  );
+  const componentsTotal = computeLinesTotal(
+    comps.map((c) => ({ qty: c.qty, unitPrice: c.unit_price, included: true }))
+  );
+  const qty = Math.max(0.001, Number(header.qty) || 1);
+  // approved_unit_price guarda el precio del principal; unit_price de cabecera es el conjunto.
+  const principal =
+    header.approved_unit_price != null
+      ? Number(header.approved_unit_price)
+      : header.official_unit_price != null
+        ? Number(header.official_unit_price)
+        : Number(header.unit_price) || 0;
+  const officialPrincipal =
+    header.official_unit_price != null ? Number(header.official_unit_price) : principal;
+  const net = installHeaderUnitPrice(principal, qty, componentsTotal);
+  const gross = installHeaderUnitPrice(officialPrincipal, qty, componentsTotal);
+
+  await q(
+    `UPDATE project_item_bundles SET unit_price = $1, discount_pct = 0, updated_at = NOW() WHERE id = $2`,
+    [net, bundleId]
+  );
+  // official_unit_price y approved_unit_price siguen siendo el precio del principal,
+  // para que un recálculo posterior no tome el total del conjunto como precio base.
+  await q(
+    `UPDATE project_items
+     SET unit_price = $1, official_unit_price = $2, approved_unit_price = $3, updated_at = NOW()
+     WHERE id = $4`,
+    [net, officialPrincipal, principal, header.id]
+  );
+  return { gross, net, discountPct: 0, principalUnitPrice: principal };
+}
+
 async function recalcBundleHeaderTotals(client, bundleId, { discountPct } = {}) {
   const q = client.query.bind(client);
+  const { rows: kindRows } = await q(
+    `SELECT bundle_kind, discount_pct FROM project_item_bundles WHERE id = $1`,
+    [bundleId]
+  );
+  if (kindRows[0]?.bundle_kind === 'INSTALL') {
+    return recalcInstallBundleHeaderTotals(client, bundleId);
+  }
   const { rows: comps } = await q(
     `SELECT unit_price, qty FROM project_items
      WHERE bundle_id = $1 AND is_bundle_component = true`,
@@ -278,11 +341,10 @@ async function recalcBundleHeaderTotals(client, bundleId, { discountPct } = {}) 
   const gross = computeLinesTotal(
     comps.map((c) => ({ qty: c.qty, unitPrice: c.unit_price, included: true }))
   );
-  const { rows: bRows } = await q(`SELECT discount_pct FROM project_item_bundles WHERE id = $1`, [
-    bundleId,
-  ]);
   const pct =
-    discountPct !== undefined ? normalizeKitDiscountPct(discountPct) : Number(bRows[0]?.discount_pct || 0);
+    discountPct !== undefined
+      ? normalizeKitDiscountPct(discountPct)
+      : Number(kindRows[0]?.discount_pct || 0);
   const { net, discountPct: d } = applyKitDiscount(gross, pct);
   await q(
     `UPDATE project_item_bundles SET unit_price = $1, discount_pct = $2, updated_at = NOW() WHERE id = $3`,
@@ -901,4 +963,5 @@ module.exports = {
   deleteBundleByItemId,
   resequenceProjectItems,
   recalcBundleHeaderTotals,
+  installHeaderUnitPrice,
 };

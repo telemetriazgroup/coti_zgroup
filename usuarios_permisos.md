@@ -113,8 +113,11 @@ El `SEMIADMIN` ve el módulo financiero solo si en su ficha tiene habilitado `ca
 - plazo de corto plazo (`cpPlazo`)
 - plazos de largo plazo (`lpN`, `lpNContrato`)
 - moneda de visualización (`displayCurrency`)
+- activar o desactivar corto plazo (`enableCp`) y largo plazo (`enableLp`), solo en sus proyectos y en los de sus comerciales. No en proyectos de otro semiadmin del grupo ni en uno que solo le compartieron.
 
-El resto de tasas, margen M1, ROA, merma, estacionalidad, toggles comerciales y reglas del motor no se persisten si las envía un semiadmin.
+Si un `ADMIN` fue quien dejó activo o apagado ese módulo, el semiadmin no puede cambiarlo. Si quien lo dejó así fue un `SUPERUSER`, el semiadmin sí puede alterarlo. El resto de tasas, margen M1, ROA, merma, estacionalidad, toggles comerciales y reglas del motor no se persisten si las envía un semiadmin.
+
+Cada guardado del módulo financiero queda en el historial financiero con el usuario que hizo el cambio.
 
 En corto plazo, el `ROA` del proyecto se interpreta como **mínimo base**. Además existe el parámetro `cpPeMaxPct`: si el punto de equilibrio supera `cpPlazo + (cpPlazo × cpPeMaxPct)`, el sistema sube automáticamente el ROA hasta cumplir esa meta. Nunca lo baja por debajo del valor base configurado por `ADMIN` o `SUPERUSER`.
 
